@@ -124,6 +124,25 @@ fn un_fijado_desconectado_conserva_su_sitio_en_el_orden() {
 }
 
 #[test]
+fn los_cascos_jbl_fijados_desconectados_siguen_entre_el_raton_vxe_y_los_bluetooth() {
+    let raton = Lectura {
+        id: "vxe:373B:1085".into(),
+        nombre: "Ratón VXE".into(),
+        tipo: TipoDispositivo::Raton,
+        nivel: 40,
+        conectado: true,
+    };
+    let jbl = cascos("jbl:0ECB:2115", "JBL Quantum 360", 70, true);
+    let bt = cascos("bt:1", "1MORE", 80, true);
+    let preferencias = fijando(&[raton.clone(), jbl, bt.clone()], "jbl:0ECB:2115", AHORA);
+    let modelo = componer(&[bt, raton], &preferencias, AHORA + 600);
+    assert_eq!(ids(&modelo), ["vxe:373B:1085", "jbl:0ECB:2115", "bt:1"]);
+    let jbl = &indicadores(&modelo)[1];
+    assert!(jbl.atenuado);
+    assert_eq!(jbl.nivel, 70);
+}
+
+#[test]
 fn un_fijado_desconectado_cuenta_como_indicador_y_no_hay_jarra() {
     let lecturas = [cascos("bt:1", "A", 50, true)];
     let preferencias = fijando(&lecturas, "bt:1", AHORA);

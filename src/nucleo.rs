@@ -94,16 +94,26 @@ pub enum ModeloWidget {
 /// Texto de la ficha de la jarra.
 pub const TEXTO_JARRA: &str = "Sin dispositivos conectados";
 
-/// Prefijo de la identidad de los Dispositivos de la familia VXE (ratón con receptor USB).
-const FAMILIA_VXE: &str = "vxe:";
+/// Prefijos de identidad de las familias que van delante, en su orden: el ratón VXE y los
+/// cascos JBL (los dos con receptor USB). El resto (Bluetooth) va detrás.
+const FAMILIAS_DELANTE: [&str; 2] = ["vxe:", "jbl:"];
+
+/// Puesto de la familia de un Dispositivo en el orden de los Indicadores.
+fn puesto_de_familia(id: &str) -> usize {
+    FAMILIAS_DELANTE
+        .iter()
+        .position(|familia| id.starts_with(familia))
+        .unwrap_or(FAMILIAS_DELANTE.len())
+}
 
 /// Compone el modelo del Widget a partir de las lecturas del ciclo, las preferencias del
 /// usuario y la hora `ahora` (segundos Unix):
 /// - los Conectados aparecen; los Ocultos, nunca;
 /// - un Fijado que no está Conectado (desconectado o sin lectura, como el ratón dormido)
 ///   aparece atenuado con su último Nivel, salvo que nunca se haya leído;
-/// - orden estable: el ratón VXE primero y después por nombre sin distinguir mayúsculas (a
-///   igual nombre, por identidad), así un Fijado conserva su sitio al desconectarse.
+/// - orden estable: el ratón VXE primero, después los cascos JBL y después por nombre sin
+///   distinguir mayúsculas (a igual nombre, por identidad), así un Fijado conserva su sitio
+///   al desconectarse.
 pub fn componer(lecturas: &[Lectura], preferencias: &Preferencias, ahora: u64) -> ModeloWidget {
     let conectados: Vec<&Lectura> = lecturas.iter().filter(|l| l.conectado).collect();
     let mut indicadores: Vec<Indicador> = conectados
@@ -146,7 +156,7 @@ pub fn componer(lecturas: &[Lectura], preferencias: &Preferencias, ahora: u64) -
     }
     indicadores.sort_by_cached_key(|i| {
         (
-            !i.id.starts_with(FAMILIA_VXE),
+            puesto_de_familia(&i.id),
             i.nombre.to_lowercase(),
             i.id.clone(),
         )

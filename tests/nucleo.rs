@@ -132,6 +132,40 @@ fn el_raton_vxe_va_primero_por_la_izquierda() {
     assert_eq!(ids(&componer(&[z, a, raton_vxe(40, true)])), esperado);
 }
 
+fn jbl(nivel: u8) -> Lectura {
+    Lectura {
+        id: "jbl:0ECB:2115".into(),
+        nombre: "JBL Quantum 360".into(),
+        tipo: TipoDispositivo::Cascos,
+        nivel,
+        conectado: true,
+    }
+}
+
+#[test]
+fn los_cascos_jbl_van_despues_del_raton_vxe_y_antes_de_los_bluetooth() {
+    // "1MORE" va antes que "JBL" por nombre, pero los Bluetooth siempre van detrás.
+    let esperado = ["vxe:373B:1085", "jbl:0ECB:2115", "bt:1MORE", "bt:Zeta"];
+    assert_eq!(
+        ids(&componer(&[
+            cascos("Zeta", 80, true),
+            cascos("1MORE", 50, true),
+            jbl(70),
+            raton_vxe(40, true),
+        ])),
+        esperado
+    );
+    assert_eq!(
+        ids(&componer(&[
+            jbl(70),
+            cascos("1MORE", 50, true),
+            raton_vxe(40, true),
+            cascos("Zeta", 80, true),
+        ])),
+        esperado
+    );
+}
+
 #[test]
 fn un_raton_bluetooth_se_ordena_por_nombre_con_los_demas_bluetooth() {
     let raton_bt = Lectura {
