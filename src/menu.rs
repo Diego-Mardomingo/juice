@@ -8,6 +8,8 @@ use crate::nucleo::{TipoDispositivo, Tramo};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Accion {
     Refrescar,
+    /// Activar o desactivar "Iniciar con Windows".
+    AlternarInicio,
     Salir,
 }
 
@@ -79,8 +81,9 @@ pub struct Menu {
     pub elementos: Vec<Elemento>,
 }
 
-/// Menú general de juice.
-pub fn menu_general() -> Menu {
+/// Menú general de juice. `inicio_activo` dice si juice se inicia con Windows (la marca
+/// de su opción).
+pub fn menu_general(inicio_activo: bool) -> Menu {
     Menu {
         cabecera: None,
         elementos: vec![
@@ -89,6 +92,14 @@ pub fn menu_general() -> Menu {
                 IconoMenu::Refrescar,
                 Accion::Refrescar,
             )),
+            Elemento::Opcion(Opcion {
+                marcada: inicio_activo,
+                ..Opcion::nueva(
+                    "Iniciar con Windows",
+                    IconoMenu::Ninguno,
+                    Accion::AlternarInicio,
+                )
+            }),
             Elemento::Separador,
             Elemento::Opcion(Opcion::nueva("Salir", IconoMenu::Salir, Accion::Salir)),
         ],

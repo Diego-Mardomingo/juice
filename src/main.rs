@@ -441,7 +441,8 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>) {
     let preparado = JUICE.with_borrow(|j| {
         let juice = j.as_ref()?;
         let ancla = ancla_de(juice, zona)?;
-        let mut menu = menu_general();
+        // La marca se lee del registro cada vez que se abre el menú.
+        let mut menu = menu_general(Inicio::de_juice().esta_activo());
         if let ModeloWidget::Indicadores(indicadores) = &*juice.modelo.borrow() {
             menu.cabecera = indicadores.get(zona).map(Cabecera::de);
         }
@@ -479,6 +480,21 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
         menu::Accion::Salir => unsafe {
             let _ = PostMessageW(Some(control), WM_CLOSE, WPARAM(0), LPARAM(0));
         },
+        menu::Accion::AlternarInicio => {
+            let inicio = Inicio::de_juice();
+            let (activar, resultado) = if inicio.esta_activo() {
+                (false, inicio.desactivar())
+            } else {
+                (true, inicio.activar())
+            };
+            match resultado {
+                Ok(()) => registrar(format!(
+                    "inicio con Windows: {}",
+                    if activar { "activado" } else { "desactivado" }
+                )),
+                Err(e) => registrar(format!("inicio con Windows: no se pudo cambiar: {e}")),
+            }
+        }
         menu::Accion::Refrescar => JUICE.with_borrow(|j| {
             if let Some(lector) = j.as_ref().and_then(|j| j.lector.as_ref()) {
                 lector.refrescar();

@@ -1,6 +1,6 @@
 //! Costura 1 — Núcleo: modelo de los menús de juice y navegación por ellos.
 
-use juice::menu::{Accion, Elemento, IconoMenu, Menu, menu_general};
+use juice::menu::{Accion, Elemento, IconoMenu, Menu, Opcion, menu_general};
 
 /// Textos de las opciones del menú, con "—" en cada separador.
 fn textos(menu: &Menu) -> Vec<&str> {
@@ -14,15 +14,43 @@ fn textos(menu: &Menu) -> Vec<&str> {
 }
 
 #[test]
-fn el_menu_general_tiene_refrescar_y_salir() {
-    let menu = menu_general();
-    assert_eq!(textos(&menu), ["Refrescar ahora", "—", "Salir"]);
+fn el_menu_general_tiene_refrescar_iniciar_con_windows_y_salir() {
+    let menu = menu_general(true);
+    assert_eq!(
+        textos(&menu),
+        ["Refrescar ahora", "Iniciar con Windows", "—", "Salir"]
+    );
     assert_eq!(menu.cabecera, None);
+}
+
+/// La opción "Iniciar con Windows" del menú general.
+fn iniciar_con_windows(menu: &Menu) -> &Opcion {
+    menu.elementos
+        .iter()
+        .find_map(|e| match e {
+            Elemento::Opcion(o) if o.texto == "Iniciar con Windows" => Some(o),
+            _ => None,
+        })
+        .expect("sin la opción Iniciar con Windows")
+}
+
+#[test]
+fn la_marca_de_iniciar_con_windows_refleja_si_esta_activo() {
+    assert!(iniciar_con_windows(&menu_general(true)).marcada);
+    assert!(!iniciar_con_windows(&menu_general(false)).marcada);
+}
+
+#[test]
+fn iniciar_con_windows_no_lleva_icono_solo_la_marca() {
+    assert_eq!(
+        iniciar_con_windows(&menu_general(true)).icono,
+        IconoMenu::Ninguno
+    );
 }
 
 #[test]
 fn cada_opcion_del_menu_general_lleva_su_icono_y_su_accion() {
-    let menu = menu_general();
+    let menu = menu_general(false);
     let opciones: Vec<_> = menu
         .elementos
         .iter()
@@ -35,6 +63,7 @@ fn cada_opcion_del_menu_general_lleva_su_icono_y_su_accion() {
         opciones,
         [
             (IconoMenu::Refrescar, Some(Accion::Refrescar)),
+            (IconoMenu::Ninguno, Some(Accion::AlternarInicio)),
             (IconoMenu::Salir, Some(Accion::Salir)),
         ]
     );
@@ -42,7 +71,7 @@ fn cada_opcion_del_menu_general_lleva_su_icono_y_su_accion() {
 
 // ---------- Teclado ----------
 
-use juice::menu::{Direccion, Opcion};
+use juice::menu::Direccion;
 
 fn opcion(texto: &str, habilitada: bool) -> Elemento {
     Elemento::Opcion(Opcion {
