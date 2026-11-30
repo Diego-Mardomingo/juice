@@ -7,7 +7,9 @@
 //! el menú con cualquiera de los dos clics.
 //!
 //! - `juice.exe`: arranca juice (si ya está en marcha, no hace nada).
-//! - `juice.exe --salir`: pide al juice en marcha que se cierre limpiamente (lo usa el despliegue).
+//! - `juice.exe --salir`: pide al juice en marcha que se cierre limpiamente.
+//! - `juice.exe --desinstalar`: cierra el juice en marcha y lo quita todo, datos incluidos
+//!   (lo lanza Windows desde Configuración ▸ Aplicaciones instaladas).
 
 #![windows_subsystem = "windows"]
 
@@ -25,6 +27,7 @@ use juice::emergente::{
     abrir_menu, pasos_de_rueda,
 };
 use juice::inicio::{Inicio, al_arrancar};
+use juice::instalacion::{self, Instalacion};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
 use juice::menu::{self, menu_de_indicador, menu_general};
 use juice::nucleo::{
@@ -45,11 +48,12 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_ENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    KillTimer, MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_POPUP,
 };
-use windows::core::{PCWSTR, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 
 const CLASE_CONTROL: PCWSTR = w!("juice.control");
 const MUTEX_INSTANCIA: PCWSTR = w!(r"Local\juice.instancia");
@@ -110,6 +114,10 @@ thread_local! {
 fn main() -> Result<()> {
     if std::env::args().any(|a| a == "--salir") {
         pedir_salida_a_la_instancia_en_marcha();
+        return Ok(());
+    }
+    if std::env::args().any(|a| a == instalacion::ARGUMENTO_DESINSTALAR) {
+        desinstalar();
         return Ok(());
     }
 
@@ -194,6 +202,26 @@ fn cargar_preferencias() -> Preferencias {
         }
     }
     preferencias
+}
+
+/// Cierra el juice en marcha y quita la instalación entera. El `.exe` que desinstala se
+/// borra cuando termina este proceso.
+fn desinstalar() {
+    let Some(instalacion) = Instalacion::de_juice() else {
+        return;
+    };
+    instalacion::cerrar_juice_en_marcha(Duration::from_secs(5));
+    // Las preferencias y el registro se van con los datos: no se registra nada.
+    match instalacion.desinstalar() {
+        Ok(true) => {
+            let _ = instalacion::borrar_al_terminar(&instalacion.exe());
+        }
+        Ok(false) => {}
+        Err(e) => unsafe {
+            let texto = HSTRING::from(format!("No se ha podido desinstalar juice del todo: {e}"));
+            MessageBoxW(None, &texto, w!("juice"), MB_OK | MB_ICONWARNING);
+        },
+    }
 }
 
 fn pedir_salida_a_la_instancia_en_marcha() {

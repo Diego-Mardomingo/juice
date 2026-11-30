@@ -9,6 +9,7 @@ pub mod dibujo;
 pub mod emergente;
 pub mod hid;
 pub mod inicio;
+pub mod instalacion;
 pub mod jbl;
 pub mod lector;
 pub mod menu;

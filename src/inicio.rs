@@ -94,7 +94,12 @@ impl Inicio {
     /// Registra este `.exe` (con su ruta entre comillas) para iniciarse con Windows y
     /// vuelve a encender el interruptor de Configuración si el usuario lo había apagado.
     pub fn activar(&self) -> io::Result<()> {
-        let exe = std::env::current_exe()?;
+        self.activar_para(&std::env::current_exe()?)
+    }
+
+    /// Como [`Inicio::activar`], pero para el `.exe` de la ruta `exe` (lo usa el
+    /// instalador, que no es juice).
+    pub fn activar_para(&self, exe: &std::path::Path) -> io::Result<()> {
         let comando: Vec<u16> = format!("\"{}\"", exe.display())
             .encode_utf16()
             .chain([0])
