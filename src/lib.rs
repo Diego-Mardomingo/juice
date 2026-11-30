@@ -5,7 +5,9 @@
 pub mod barra;
 pub mod bluetooth;
 pub mod dibujo;
+pub mod inicio;
 pub mod lector;
 pub mod nucleo;
+pub mod preferencias;
 pub mod registro;
 pub mod vigia;

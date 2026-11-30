@@ -6,6 +6,8 @@ description = "Nivel de batería de los dispositivos inalámbricos, dentro de la
 license = "MIT"
 
 [dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse", "display"] }
 windows = { version = "0.62.2", features = [
     "Win32_Devices_Bluetooth",
     "Win32_Devices_DeviceAndDriverInstallation",
