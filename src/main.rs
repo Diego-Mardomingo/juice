@@ -33,7 +33,8 @@ use juice::nucleo::{
 use juice::preferencias::Preferencias;
 use juice::registro::registrar;
 use juice::selector::{
-    InstantaneaAudio, ModeloDesplegable, componer_selector, desplegable, volumen_con_rueda,
+    InstantaneaAudio, ModeloDesplegable, componer_selector, desplegable, ocultar_salida,
+    volumen_con_rueda,
 };
 use juice::vigia::{Accion, Entorno, decidir};
 use windows::Win32::Foundation::{
@@ -523,9 +524,10 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>, izquierdo: 
         let preferencias = juice.preferencias.borrow();
         let modelo = juice.modelo.borrow();
         let emergente = match modelo.zona(zona) {
-            Some(Zona::Selector(_)) if izquierdo => {
-                Emergente::Desplegable(desplegable(juice.instantanea_audio.as_ref()?))
-            }
+            Some(Zona::Selector(_)) if izquierdo => Emergente::Desplegable(desplegable(
+                juice.instantanea_audio.as_ref()?,
+                &preferencias,
+            )),
             Some(Zona::Indicador(indicador)) => {
                 Emergente::Menu(menu_de_indicador(indicador, &preferencias, inicio_activo))
             }
@@ -631,12 +633,13 @@ fn al_cambiar_el_audio(clase: usize) {
                 .map_or("ninguna", |s| s.nombre.as_str());
             registrar(format!("audio: Salida actual {nombre}"));
         }
-        juice.instantanea_audio = Some(nueva.clone());
-        Some(nueva)
+        let modelo = desplegable(&nueva, &juice.preferencias.borrow());
+        juice.instantanea_audio = Some(nueva);
+        Some(modelo)
     });
-    if let Some(nueva) = cambio {
+    if let Some(modelo) = cambio {
         redibujar();
-        emergente::actualizar_desplegable(desplegable(&nueva));
+        emergente::actualizar_desplegable(modelo);
     }
 }
 
@@ -670,6 +673,7 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
             }
         }
         menu::Accion::AlternarSelector
+        | menu::Accion::MostrarSalida(_)
         | menu::Accion::Fijar(_)
         | menu::Accion::NoFijar(_)
         | menu::Accion::Ocultar(_)
@@ -716,10 +720,25 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
                     return None;
                 }
                 instantanea.silenciado = silenciado;
-                Some(desplegable(instantanea))
+                Some(desplegable(instantanea, &juice.preferencias.borrow()))
             });
             if let Some(modelo) = hecho {
                 redibujar();
+                emergente::actualizar_desplegable(modelo);
+            }
+        }
+        menu::Accion::OcultarSalida(id) => {
+            let modelo = JUICE.with_borrow(|j| {
+                let juice = j.as_ref()?;
+                let audio = juice.instantanea_audio.as_ref()?;
+                if !ocultar_salida(&mut juice.preferencias.borrow_mut(), audio, &id) {
+                    return None;
+                }
+                registrar("preferencias: Salida oculta");
+                guardar_preferencias(juice);
+                Some(desplegable(audio, &juice.preferencias.borrow()))
+            });
+            if let Some(modelo) = modelo {
                 emergente::actualizar_desplegable(modelo);
             }
         }

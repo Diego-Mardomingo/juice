@@ -4,7 +4,8 @@ use juice::nucleo::{Indicador, ModeloIndicadores, ModeloWidget, TipoDispositivo,
 use juice::preferencias::Preferencias;
 use juice::selector::{
     EntradaSalida, InstantaneaAudio, ModeloSelector, SalidaAudio, TipoSalida, componer_selector,
-    deducir_tipos, entradas, nombre_corto, volumen_con_rueda, volumen_en,
+    deducir_tipos, desplegable, entradas, mostrar_salida, nombre_corto, ocultar_salida,
+    volumen_con_rueda, volumen_en,
 };
 
 #[test]
@@ -361,4 +362,58 @@ fn los_altavoces_de_otro_aparato_o_sin_aparato_siguen_siendo_altavoces() {
             TipoSalida::Monitor
         ]
     );
+}
+
+// ---------- Salidas ocultas ----------
+
+fn ids_del_desplegable(audio: &InstantaneaAudio, p: &Preferencias) -> Vec<String> {
+    desplegable(audio, p)
+        .entradas
+        .into_iter()
+        .map(|e| e.id)
+        .collect()
+}
+
+#[test]
+fn ocultar_una_salida_la_quita_del_desplegable_y_la_recuerda() {
+    let a = audio(40, false);
+    let mut p = Preferencias::default();
+    assert!(ocultar_salida(&mut p, &a, "{monitor}"));
+    assert_eq!(ids_del_desplegable(&a, &p), ["{altavoces}", "{cascos}"]);
+    let oculta = &p.salidas_ocultas["{monitor}"];
+    assert_eq!(oculta.nombre, "MAG 273Q X24 (NVIDIA High Definition Audio)");
+    assert_eq!(oculta.tipo, TipoSalida::Monitor);
+    // Ocultarla otra vez no cambia nada.
+    assert!(!ocultar_salida(&mut p, &a, "{monitor}"));
+}
+
+#[test]
+fn la_salida_actual_sigue_en_el_desplegable_aunque_este_oculta() {
+    let mut a = audio(40, false);
+    let mut p = Preferencias::default();
+    ocultar_salida(&mut p, &a, "{monitor}");
+    // Windows pasa a sonar por el monitor oculto: se ve, con su ✓, y el Selector también.
+    a.actual = Some("{monitor}".into());
+    let d = desplegable(&a, &p);
+    assert!(d.entradas.iter().any(|e| e.id == "{monitor}" && e.actual));
+    assert!(componer_selector(Some(&a), &p).is_some());
+}
+
+#[test]
+fn la_salida_actual_no_se_puede_ocultar() {
+    let a = audio(40, false);
+    let mut p = Preferencias::default();
+    assert!(!ocultar_salida(&mut p, &a, "{cascos}"));
+    assert!(p.salidas_ocultas.is_empty());
+}
+
+#[test]
+fn mostrar_una_salida_oculta_la_devuelve_al_desplegable() {
+    let a = audio(40, false);
+    let mut p = Preferencias::default();
+    ocultar_salida(&mut p, &a, "{monitor}");
+    assert!(mostrar_salida(&mut p, "{monitor}"));
+    assert!(p.salidas_ocultas.is_empty());
+    assert_eq!(ids_del_desplegable(&a, &p).len(), 3);
+    assert!(!mostrar_salida(&mut p, "{monitor}"));
 }

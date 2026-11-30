@@ -4,6 +4,7 @@
 
 use crate::nucleo::{Indicador, TipoDispositivo, Tramo};
 use crate::preferencias::Preferencias;
+use crate::selector::TipoSalida;
 
 /// Lo que hace juice al elegir una opción.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,10 @@ pub enum Accion {
     AlternarSilencio,
     /// Hacer predeterminada la Salida con este identificador.
     ElegirSalida(String),
+    /// Quitar del desplegable la Salida con este identificador.
+    OcultarSalida(String),
+    /// Volver a mostrar en el desplegable la Salida oculta con este identificador.
+    MostrarSalida(String),
     Salir,
     /// Fijar el Dispositivo con esta identidad.
     Fijar(String),
@@ -47,6 +52,8 @@ pub enum IconoMenu {
     Salir,
     /// El icono del tipo de Dispositivo (el de su Indicador).
     Dispositivo(TipoDispositivo),
+    /// El icono del tipo de Salida de audio.
+    Salida(TipoSalida),
 }
 
 /// Una opción elegible del menú.
@@ -115,6 +122,18 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
             ))
         })
         .collect();
+    let mut salidas: Vec<_> = preferencias.salidas_ocultas.iter().collect();
+    salidas.sort_by_cached_key(|(id, s)| (s.nombre.to_lowercase(), id.to_string()));
+    let salidas_ocultas: Vec<Elemento> = salidas
+        .into_iter()
+        .map(|(id, s)| {
+            Elemento::Opcion(Opcion::nueva(
+                &s.nombre,
+                IconoMenu::Salida(s.tipo),
+                Accion::MostrarSalida(id.clone()),
+            ))
+        })
+        .collect();
     Menu {
         cabecera: None,
         elementos: vec![
@@ -132,6 +151,17 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                 submenu: Some(Menu {
                     cabecera: None,
                     elementos: ocultos,
+                }),
+            }),
+            Elemento::Opcion(Opcion {
+                texto: "Salidas ocultas".into(),
+                icono: IconoMenu::Ojo,
+                accion: None,
+                marcada: false,
+                habilitada: !salidas_ocultas.is_empty(),
+                submenu: Some(Menu {
+                    cabecera: None,
+                    elementos: salidas_ocultas,
                 }),
             }),
             Elemento::Opcion(Opcion {

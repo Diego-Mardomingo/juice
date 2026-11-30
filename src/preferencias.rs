@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::nucleo::TipoDispositivo;
 use crate::registro::{carpeta_de_datos, registrar};
+use crate::selector::TipoSalida;
 
 /// Nombre del archivo de preferencias dentro de la carpeta de datos.
 const ARCHIVO: &str = "preferencias.toml";
@@ -31,6 +32,9 @@ pub struct Preferencias {
     pub primer_arranque_hecho: bool,
     /// El usuario ha quitado el Selector de audio del Widget (por defecto se ve).
     pub selector_oculto: bool,
+    /// Salidas de audio que el usuario no quiere ver en el desplegable, por su
+    /// identificador de Windows.
+    pub salidas_ocultas: BTreeMap<String, SalidaOculta>,
     /// Lo que se recuerda de cada Dispositivo, por su identidad estable.
     pub dispositivos: BTreeMap<String, Recuerdo>,
 }
@@ -48,6 +52,13 @@ pub struct Recuerdo {
     pub fijado: bool,
     /// Último Nivel leído con el Dispositivo Conectado.
     pub ultimo: Option<UltimoNivel>,
+}
+
+/// Lo que se recuerda de una Salida oculta, para listarla aunque no esté conectada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SalidaOculta {
+    pub nombre: String,
+    pub tipo: TipoSalida,
 }
 
 /// Un Nivel leído y cuándo.

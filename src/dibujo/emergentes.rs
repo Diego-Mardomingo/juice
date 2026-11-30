@@ -181,7 +181,7 @@ fn trazados(icono: IconoMenu) -> &'static [&'static str] {
             "M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4",
         ],
         IconoMenu::Salir => &["M7 6a7.75 7.75 0 1 0 10 0", "M12 4v8"],
-        IconoMenu::Ninguno | IconoMenu::Dispositivo(_) => &[],
+        IconoMenu::Ninguno | IconoMenu::Dispositivo(_) | IconoMenu::Salida(_) => &[],
     }
 }
 pub(super) const MARCA: &str = "M5 12l5 5l10-10";
@@ -481,6 +481,8 @@ impl Pintor {
                     self.trazos(rt, &[MARCA], x, y_icono, icono, TRAZO_MARCA, pincel)?;
                 } else if let IconoMenu::Dispositivo(tipo) = o.icono {
                     self.icono_dispositivo(rt, x, y_icono, icono, tipo, pincel)?;
+                } else if let IconoMenu::Salida(tipo) = o.icono {
+                    self.icono_salida(rt, x, y_icono, icono, tipo, pincel, TRAZO_MENU)?;
                 } else {
                     self.trazos(rt, trazados(o.icono), x, y_icono, icono, TRAZO_MENU, pincel)?;
                 }

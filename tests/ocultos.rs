@@ -151,6 +151,7 @@ fn el_menu_general_sigue_el_orden_de_la_ficha_de_diseno() {
         [
             "Refrescar ahora",
             "Dispositivos ocultos",
+            "Salidas ocultas",
             "Salida de audio",
             "Iniciar con Windows",
             "—",
@@ -178,6 +179,7 @@ fn el_menu_de_un_indicador_tiene_sus_opciones_y_sigue_con_el_menu_general() {
             "—",
             "Refrescar ahora",
             "Dispositivos ocultos",
+            "Salidas ocultas",
             "Salida de audio",
             "Iniciar con Windows",
             "—",

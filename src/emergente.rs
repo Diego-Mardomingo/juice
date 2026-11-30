@@ -25,8 +25,8 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN,
-    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
+    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DELETE,
+    VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, IsWindow, LoadCursorW,
@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::dibujo::{
-    Caja, DesplegableDibujado, Ficha, Imagen, MenuDibujado, Objetivo, Pintor, Tema,
+    Caja, DesplegableDibujado, Ficha, Imagen, MenuDibujado, Objetivo, Pintor, Resalte, Tema,
 };
 use crate::menu::{Accion, Direccion, Elemento, Menu};
 use crate::selector::{ModeloDesplegable, volumen_con_rueda, volumen_en};
@@ -799,7 +799,8 @@ struct EstadoDesplegable {
     dibujado: DesplegableDibujado,
     /// Esquina de la imagen en pantalla.
     origen: POINT,
-    resaltada: Option<usize>,
+    /// Fila (o su ojo) bajo el ratón o elegida con las flechas.
+    resaltada: Option<Resalte>,
     /// Se está arrastrando el mando del deslizador (con el ratón capturado).
     arrastrando: bool,
     siguiendo_raton: bool,
@@ -870,7 +871,7 @@ pub fn actualizar_desplegable(mut modelo: ModeloDesplegable) {
             return;
         }
         d.modelo = modelo;
-        d.resaltada = d.resaltada.filter(|&i| i < d.modelo.entradas.len());
+        d.resaltada = d.resaltada.filter(|r| r.fila() < d.modelo.entradas.len());
         d.repintar();
     });
 }
@@ -935,10 +936,25 @@ impl EstadoDesplegable {
         }
     }
 
-    fn resaltar(&mut self, fila: Option<usize>) {
-        if self.resaltada != fila {
-            self.resaltada = fila;
+    fn resaltar(&mut self, resalte: Option<Resalte>) {
+        if self.resaltada != resalte {
+            self.resaltada = resalte;
             self.repintar();
+        }
+    }
+
+    /// Oculta la Salida `i`: sale de la lista al momento y se avisa al dueño. La actual no
+    /// se oculta.
+    fn ocultar_salida(&mut self, i: usize) -> EfectoDesplegable {
+        match self.modelo.entradas.get(i) {
+            Some(e) if !e.actual => {
+                let id = e.id.clone();
+                self.modelo.entradas.remove(i);
+                self.resaltada = None;
+                self.repintar();
+                EfectoDesplegable::Avisar(Accion::OcultarSalida(id))
+            }
+            _ => EfectoDesplegable::Nada,
         }
     }
 
@@ -975,8 +991,8 @@ impl EstadoDesplegable {
                 self.repintar();
                 EfectoDesplegable::Avisar(Accion::AlternarSilencio)
             }
-            // Las Salidas se eligen al soltar.
-            Some(Objetivo::Salida(_)) => EfectoDesplegable::Nada,
+            // Las Salidas se eligen (u ocultan) al soltar.
+            Some(Objetivo::Salida(_) | Objetivo::Ocultar(_)) => EfectoDesplegable::Nada,
             // Clic en la sombra: como un clic fuera.
             None if !dentro => EfectoDesplegable::Cerrar {
                 devolver_foco: false,
@@ -993,6 +1009,7 @@ impl EstadoDesplegable {
         }
         match self.dibujado.objetivo_en(x, y) {
             Some(Objetivo::Salida(i)) => self.elegir_salida(i),
+            Some(Objetivo::Ocultar(i)) => self.ocultar_salida(i),
             _ => EfectoDesplegable::Nada,
         }
     }
@@ -1008,11 +1025,12 @@ impl EstadoDesplegable {
             self.siguiendo_raton = true;
             seguir_salida_del_raton(hwnd);
         }
-        let fila = match self.dibujado.objetivo_en(x, y) {
-            Some(Objetivo::Salida(i)) => Some(i),
+        let resalte = match self.dibujado.objetivo_en(x, y) {
+            Some(Objetivo::Salida(i)) => Some(Resalte::Fila(i)),
+            Some(Objetivo::Ocultar(i)) => Some(Resalte::Ocultar(i)),
             _ => None,
         };
-        self.resaltar(fila);
+        self.resaltar(resalte);
         EfectoDesplegable::Nada
     }
 
@@ -1020,19 +1038,23 @@ impl EstadoDesplegable {
         let n = self.modelo.entradas.len();
         match tecla {
             t if (t == VK_DOWN.0 || t == VK_UP.0) && n > 0 => {
-                let fila = match (self.resaltada, t == VK_DOWN.0) {
+                let fila = match (self.resaltada.map(Resalte::fila), t == VK_DOWN.0) {
                     (None, true) => 0,
                     (None, false) => n - 1,
                     (Some(i), true) => (i + 1) % n,
                     (Some(i), false) => (i + n - 1) % n,
                 };
-                self.resaltar(Some(fila));
+                self.resaltar(Some(Resalte::Fila(fila)));
                 EfectoDesplegable::Nada
             }
             t if t == VK_RIGHT.0 => self.poner_volumen(volumen_con_rueda(self.modelo.volumen, 1)),
             t if t == VK_LEFT.0 => self.poner_volumen(volumen_con_rueda(self.modelo.volumen, -1)),
             t if t == VK_RETURN.0 || t == VK_SPACE.0 => match self.resaltada {
-                Some(i) => self.elegir_salida(i),
+                Some(r) => self.elegir_salida(r.fila()),
+                None => EfectoDesplegable::Nada,
+            },
+            t if t == VK_DELETE.0 => match self.resaltada {
+                Some(r) => self.ocultar_salida(r.fila()),
                 None => EfectoDesplegable::Nada,
             },
             t if t == VK_ESCAPE.0 => EfectoDesplegable::Cerrar {

@@ -16,13 +16,14 @@ fn textos(menu: &Menu) -> Vec<&str> {
 }
 
 #[test]
-fn el_menu_general_tiene_refrescar_ocultos_salida_de_audio_iniciar_con_windows_y_salir() {
+fn el_menu_general_tiene_refrescar_ocultos_salidas_ocultas_salida_de_audio_inicio_y_salir() {
     let menu = menu_general(&Preferencias::default(), true);
     assert_eq!(
         textos(&menu),
         [
             "Refrescar ahora",
             "Dispositivos ocultos",
+            "Salidas ocultas",
             "Salida de audio",
             "Iniciar con Windows",
             "—",
@@ -72,6 +73,7 @@ fn cada_opcion_del_menu_general_lleva_su_icono_y_su_accion() {
         opciones,
         [
             (IconoMenu::Refrescar, Some(Accion::Refrescar)),
+            (IconoMenu::Ojo, None),
             (IconoMenu::Ojo, None),
             (IconoMenu::Ninguno, Some(Accion::AlternarSelector)),
             (IconoMenu::Ninguno, Some(Accion::AlternarInicio)),
@@ -171,4 +173,54 @@ fn en_un_menu_sin_opciones_elegibles_no_se_resalta_nada() {
         elementos: vec![opcion("B", false), Elemento::Separador],
     };
     assert_eq!(menu.siguiente(None, Direccion::Abajo), None);
+}
+
+// ---------- Salidas ocultas ----------
+
+use juice::preferencias::SalidaOculta;
+use juice::selector::TipoSalida;
+
+#[test]
+fn sin_salidas_ocultas_su_submenu_esta_deshabilitado() {
+    let menu = menu_general(&Preferencias::default(), false);
+    let o = opcion_con_texto(&menu, "Salidas ocultas");
+    assert!(!o.habilitada);
+    assert_eq!(o.icono, IconoMenu::Ojo);
+}
+
+#[test]
+fn el_submenu_de_salidas_ocultas_las_lista_por_nombre_y_las_vuelve_a_mostrar() {
+    let mut p = Preferencias::default();
+    let oculta = |nombre: &str, tipo| SalidaOculta {
+        nombre: nombre.into(),
+        tipo,
+    };
+    p.salidas_ocultas.insert(
+        "{steam}".into(),
+        oculta("Altavoces (Steam Streaming Speakers)", TipoSalida::Altavoz),
+    );
+    p.salidas_ocultas.insert(
+        "{a}".into(),
+        oculta(
+            "Realtek Digital Output (Realtek USB Audio)",
+            TipoSalida::Generico,
+        ),
+    );
+    let menu = menu_general(&p, false);
+    let o = opcion_con_texto(&menu, "Salidas ocultas");
+    assert!(o.habilitada);
+    let sub = o.submenu.as_ref().expect("sin submenú");
+    assert_eq!(
+        textos(sub),
+        [
+            "Altavoces (Steam Streaming Speakers)",
+            "Realtek Digital Output (Realtek USB Audio)"
+        ]
+    );
+    let primera = opcion_con_texto(sub, "Altavoces (Steam Streaming Speakers)");
+    assert_eq!(
+        primera.accion,
+        Some(Accion::MostrarSalida("{steam}".into()))
+    );
+    assert_eq!(primera.icono, IconoMenu::Salida(TipoSalida::Altavoz));
 }

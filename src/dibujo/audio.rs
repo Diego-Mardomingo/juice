@@ -65,6 +65,11 @@ const RADIO_FILA: f32 = 4.0;
 /// Trazo de los iconos del desplegable en unidades de la rejilla de 24.
 const TRAZO_MENU: f32 = 1.6;
 const TRAZO_MARCA: f32 = 1.8;
+/// Ojo para ocultar una Salida: lado de su caja, margen a la derecha y separación del
+/// nombre.
+const LADO_BOTON_OCULTAR: f32 = 24.0;
+const MARGEN_BOTON_OCULTAR: f32 = 4.0;
+const SEPARACION_BOTON_OCULTAR: f32 = 6.0;
 
 // ---------- Iconos (Tabler outline, rejilla de 24) ----------
 
@@ -100,6 +105,12 @@ const VOLUMEN: &[&str] = &[
 const SILENCIO: &[&str] = &[
     "M6 15h-2a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1h2l3.5-4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1-1.5 .5l-3.5-4.5",
     "M16 10l4 4m0-4l-4 4",
+];
+
+const OJO_TACHADO: &[&str] = &[
+    "M10.585 10.587a2 2 0 0 0 2.829 2.828",
+    "M16.681 16.673a8.717 8.717 0 0 1-4.681 1.327c-3.6 0-6.6-2-9-6c1.272-2.12 2.712-3.678 4.32-4.674m2.86-1.146a9.055 9.055 0 0 1 1.82-.18c3.6 0 6.6 2 9 6c-.666 1.11-1.379 2.067-2.138 2.87",
+    "M3 3l18 18",
 ];
 
 // ---------- Selector en la barra ----------
@@ -329,15 +340,16 @@ impl Pintor {
 
     // ---------- Desplegable ----------
 
-    /// Dibuja el desplegable «Salida de audio» a la `escala` dada, con la Salida
-    /// `resaltada` (índice en `modelo.entradas`) con el fondo de hover.
+    /// Dibuja el desplegable «Salida de audio» a la `escala` dada. La Salida bajo el ratón
+    /// (`resalte`) lleva el fondo de hover y, si no es la actual, el ojo para ocultarla.
     pub fn dibujar_desplegable(
         &self,
         modelo: &ModeloDesplegable,
-        resaltada: Option<usize>,
+        resalte: Option<Resalte>,
         tema: Tema,
         escala: f32,
     ) -> Result<DesplegableDibujado> {
+        let resaltada = resalte.map(Resalte::fila);
         let s = escala;
         let px = |dip: f32| (dip * s).round();
         let colores = paleta(tema);
@@ -364,7 +376,13 @@ impl Pintor {
             .ancho
             .ceil();
         let icono = px(16.0);
-        let ancho_texto_fila = contenido - 2.0 * lateral - 2.0 * (icono + px(SEPARACION));
+        // El nombre deja sitio al ojo, aunque solo se vea bajo el ratón: así no salta.
+        let lado_ojo = px(LADO_BOTON_OCULTAR);
+        let ancho_texto_fila = contenido
+            - lateral
+            - 2.0 * (icono + px(SEPARACION))
+            - lado_ojo
+            - px(SEPARACION_BOTON_OCULTAR);
         let nombres = modelo
             .entradas
             .iter()
@@ -405,6 +423,9 @@ impl Pintor {
         let pista = (x_icono + icono + px(12.0) + radio)
             ..(derecha_numero - ancho_numero - px(12.0) - radio);
         let holgura_icono = px(6.0);
+        // El ojo, pegado a la derecha de la fila.
+        let derecha_ojo = x_contenido + contenido - px(MARGEN_BOTON_OCULTAR);
+        let ojo = (derecha_ojo - lado_ojo)..derecha_ojo;
 
         let mut esquina = (0.0, 0.0);
         let emergente = self.superficie(ancho, alto, s, &colores, |rt, x0, y0| unsafe {
@@ -530,6 +551,36 @@ impl Pintor {
                 self.icono_salida(rt, x, y_icono, icono, entrada.tipo, &texto, TRAZO_MENU)?;
                 x += icono + px(SEPARACION);
                 escribir(rt, nombre, x, arriba, alto_fila, &texto);
+                if resaltada == Some(i) && !entrada.actual {
+                    let sobre_ojo = resalte == Some(Resalte::Ocultar(i));
+                    let caja = (
+                        x0 + ojo.start,
+                        arriba + ((alto_fila - lado_ojo) / 2.0).round(),
+                    );
+                    if sobre_ojo {
+                        rt.FillRoundedRectangle(
+                            &redondeado(
+                                caja.0,
+                                caja.1,
+                                caja.0 + lado_ojo,
+                                caja.1 + lado_ojo,
+                                px(RADIO_FILA),
+                            ),
+                            &hover,
+                        );
+                    }
+                    let pincel = if sobre_ojo { &texto } else { &suave };
+                    let margen = ((lado_ojo - icono) / 2.0).round();
+                    self.trazos(
+                        rt,
+                        OJO_TACHADO,
+                        caja.0 + margen,
+                        caja.1 + margen,
+                        icono,
+                        TRAZO_MENU,
+                        pincel,
+                    )?;
+                }
             }
             Ok(())
         })?;
@@ -548,6 +599,8 @@ impl Pintor {
             radio_mando: radio as i32,
             fila_volumen: a_imagen(&fila_volumen, y0),
             filas: filas.iter().map(|f| a_imagen(f, y0)).collect(),
+            ocultar: a_imagen(&ojo, x0),
+            ocultables: modelo.entradas.iter().map(|e| !e.actual).collect(),
         })
     }
 
@@ -585,6 +638,26 @@ pub enum Objetivo {
     Deslizador,
     /// La Salida `i` de la lista.
     Salida(usize),
+    /// El ojo que oculta la Salida `i`.
+    Ocultar(usize),
+}
+
+/// Qué está bajo el ratón en la lista de Salidas del desplegable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Resalte {
+    /// La fila de la Salida `i`.
+    Fila(usize),
+    /// El ojo de la Salida `i` (que también resalta su fila).
+    Ocultar(usize),
+}
+
+impl Resalte {
+    /// La fila resaltada.
+    pub fn fila(self) -> usize {
+        match self {
+            Resalte::Fila(i) | Resalte::Ocultar(i) => i,
+        }
+    }
 }
 
 /// El desplegable dibujado, con dónde cae cada cosa (px de la imagen).
@@ -602,6 +675,10 @@ pub struct DesplegableDibujado {
     pub fila_volumen: Range<i32>,
     /// Filas de cada Salida, en el orden de `ModeloDesplegable::entradas`.
     pub filas: Vec<Range<i32>>,
+    /// Columnas del ojo para ocultar, en cualquier fila.
+    pub ocultar: Range<i32>,
+    /// Qué filas se pueden ocultar (todas menos la actual).
+    pub ocultables: Vec<bool>,
 }
 
 impl DesplegableDibujado {
@@ -621,9 +698,12 @@ impl DesplegableDibujado {
         {
             return Some(Objetivo::Deslizador);
         }
-        self.filas
-            .iter()
-            .position(|f| f.contains(&y))
-            .map(Objetivo::Salida)
+        let i = self.filas.iter().position(|f| f.contains(&y))?;
+        let sobre_ojo = self.ocultar.contains(&x) && self.ocultables.get(i) == Some(&true);
+        Some(if sobre_ojo {
+            Objetivo::Ocultar(i)
+        } else {
+            Objetivo::Salida(i)
+        })
     }
 }

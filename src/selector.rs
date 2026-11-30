@@ -3,10 +3,13 @@
 
 use std::ops::Range;
 
-use crate::preferencias::Preferencias;
+use serde::{Deserialize, Serialize};
+
+use crate::preferencias::{Preferencias, SalidaOculta};
 
 /// Tipo de Salida: decide su icono.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum TipoSalida {
     Cascos,
     /// Cascos con micrófono.
@@ -14,6 +17,8 @@ pub enum TipoSalida {
     Altavoz,
     /// Monitor o televisor (HDMI, DisplayPort).
     Monitor,
+    /// Sin tipo conocido (o desconocido en el archivo de preferencias).
+    #[serde(other)]
     Generico,
 }
 
@@ -262,11 +267,39 @@ pub struct ModeloDesplegable {
     pub entradas: Vec<EntradaSalida>,
 }
 
-/// El desplegable a partir de la instantánea de audio.
-pub fn desplegable(audio: &InstantaneaAudio) -> ModeloDesplegable {
+/// El desplegable a partir de la instantánea de audio: sin las Salidas ocultas, salvo la
+/// actual (se ve siempre, con su ✓, para saber por dónde suena).
+pub fn desplegable(audio: &InstantaneaAudio, preferencias: &Preferencias) -> ModeloDesplegable {
     ModeloDesplegable {
         volumen: audio.volumen.min(100),
         silenciado: audio.silenciado,
-        entradas: entradas(audio),
+        entradas: entradas(audio)
+            .into_iter()
+            .filter(|e| e.actual || !preferencias.salidas_ocultas.contains_key(&e.id))
+            .collect(),
     }
+}
+
+/// Oculta la Salida `id` del desplegable, recordando su nombre y su tipo. La actual no se
+/// oculta (seguiría viéndose). Devuelve si las preferencias han cambiado.
+pub fn ocultar_salida(preferencias: &mut Preferencias, audio: &InstantaneaAudio, id: &str) -> bool {
+    if audio.actual.as_deref() == Some(id) || preferencias.salidas_ocultas.contains_key(id) {
+        return false;
+    }
+    let Some(salida) = audio.salidas.iter().find(|s| s.id == id) else {
+        return false;
+    };
+    preferencias.salidas_ocultas.insert(
+        id.to_string(),
+        SalidaOculta {
+            nombre: salida.nombre.clone(),
+            tipo: salida.tipo,
+        },
+    );
+    true
+}
+
+/// Vuelve a mostrar la Salida oculta `id`. Devuelve si las preferencias han cambiado.
+pub fn mostrar_salida(preferencias: &mut Preferencias, id: &str) -> bool {
+    preferencias.salidas_ocultas.remove(id).is_some()
 }

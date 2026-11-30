@@ -271,12 +271,15 @@ pub fn aplicar(preferencias: &mut Preferencias, accion: &Accion, lecturas: &[Lec
             preferencias.selector_oculto = !preferencias.selector_oculto;
             true
         }
+        Accion::MostrarSalida(id) => crate::selector::mostrar_salida(preferencias, id),
+        // Ocultar una Salida necesita la instantánea de audio: ver `selector::ocultar_salida`.
         Accion::Refrescar
         | Accion::AlternarInicio
         | Accion::Salir
         | Accion::Volumen(_)
         | Accion::AlternarSilencio
-        | Accion::ElegirSalida(_) => false,
+        | Accion::ElegirSalida(_)
+        | Accion::OcultarSalida(_) => false,
     }
 }
 

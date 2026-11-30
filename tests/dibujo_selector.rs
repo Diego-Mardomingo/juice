@@ -8,7 +8,7 @@
 mod comun;
 
 use comun::comprobar_instantanea;
-use juice::dibujo::{Dibujado, Ficha, Imagen, Objetivo, Pintor, Tema, zona_en};
+use juice::dibujo::{Dibujado, Ficha, Imagen, Objetivo, Pintor, Resalte, Tema, zona_en};
 use juice::nucleo::{Indicador, ModeloIndicadores, ModeloWidget, TipoDispositivo, Tramo};
 use juice::preferencias::Preferencias;
 use juice::selector::{
@@ -268,7 +268,7 @@ fn instantaneas_de_la_ficha_del_selector() {
 
 #[test]
 fn el_desplegable_mide_300_de_ancho_con_filas_de_32() {
-    let modelo = desplegable(&audio(40, false));
+    let modelo = desplegable(&audio(40, false), &Preferencias::default());
     for escala in [1.0, 1.25, 1.5] {
         let d = pintor()
             .dibujar_desplegable(&modelo, None, Tema::Oscuro, escala)
@@ -286,7 +286,7 @@ fn el_desplegable_mide_300_de_ancho_con_filas_de_32() {
 
 #[test]
 fn el_puntero_encuentra_el_silencio_el_deslizador_y_cada_salida() {
-    let modelo = desplegable(&audio(40, false));
+    let modelo = desplegable(&audio(40, false), &Preferencias::default());
     let d = pintor()
         .dibujar_desplegable(&modelo, None, Tema::Claro, 1.5)
         .unwrap();
@@ -321,7 +321,7 @@ fn el_puntero_encuentra_el_silencio_el_deslizador_y_cada_salida() {
 fn el_mando_del_deslizador_esta_donde_marca_el_volumen() {
     let p = pintor();
     for volumen in [0, 25, 75, 100] {
-        let modelo = desplegable(&audio(volumen, false));
+        let modelo = desplegable(&audio(volumen, false), &Preferencias::default());
         let d = p
             .dibujar_desplegable(&modelo, None, Tema::Oscuro, 1.0)
             .unwrap();
@@ -341,13 +341,86 @@ fn instantaneas_del_desplegable() {
     for (tema, nombre_tema) in TEMAS {
         for (escala, nombre_escala) in [(1.0, "100"), (1.5, "150")] {
             for (silenciado, nombre) in [(false, "desplegable"), (true, "desplegable-silenciado")] {
-                let modelo = desplegable(&audio(40, silenciado));
+                let modelo = desplegable(&audio(40, silenciado), &Preferencias::default());
                 let img = pintor()
-                    .dibujar_desplegable(&modelo, Some(0), tema, escala)
+                    .dibujar_desplegable(&modelo, Some(Resalte::Fila(0)), tema, escala)
                     .unwrap()
                     .imagen;
                 comprobar_instantanea(&format!("{nombre}-{nombre_tema}-{nombre_escala}"), &img);
             }
+        }
+    }
+}
+
+#[test]
+fn el_ojo_para_ocultar_esta_a_la_derecha_de_cada_salida_salvo_la_actual() {
+    let modelo = desplegable(&audio(40, false), &Preferencias::default());
+    let actual = modelo.entradas.iter().position(|e| e.actual).unwrap();
+    let d = pintor()
+        .dibujar_desplegable(&modelo, None, Tema::Oscuro, 1.25)
+        .unwrap();
+    let x_ojo = (d.ocultar.start + d.ocultar.end) / 2;
+    let x_nombre = d.caja.x + d.caja.ancho / 2;
+    assert!(d.ocultar.start > x_nombre, "el ojo va a la derecha");
+    for (i, fila) in d.filas.iter().enumerate() {
+        let y = (fila.start + fila.end) / 2;
+        let esperado = if i == actual {
+            Objetivo::Salida(i)
+        } else {
+            Objetivo::Ocultar(i)
+        };
+        assert_eq!(d.objetivo_en(x_ojo, y), Some(esperado), "fila {i}");
+        assert_eq!(d.objetivo_en(x_nombre, y), Some(Objetivo::Salida(i)));
+    }
+}
+
+#[test]
+fn el_ojo_solo_se_ve_en_la_fila_bajo_el_raton() {
+    let modelo = desplegable(&audio(40, false), &Preferencias::default());
+    let p = pintor();
+    let sin = p
+        .dibujar_desplegable(&modelo, None, Tema::Oscuro, 1.0)
+        .unwrap();
+    let fila = p
+        .dibujar_desplegable(&modelo, Some(Resalte::Fila(0)), Tema::Oscuro, 1.0)
+        .unwrap();
+    let ojo = p
+        .dibujar_desplegable(&modelo, Some(Resalte::Ocultar(0)), Tema::Oscuro, 1.0)
+        .unwrap();
+    // Píxeles distintos dentro del hueco del ojo en la fila 0.
+    let distintos = |a: &Imagen, b: &Imagen| {
+        let f = &sin.filas[0];
+        (f.start..f.end)
+            .flat_map(|y| (sin.ocultar.clone()).map(move |x| (x, y)))
+            .filter(|&(x, y)| {
+                let i = ((y as u32 * a.ancho + x as u32) * 4) as usize;
+                a.pixeles[i..i + 4] != b.pixeles[i..i + 4]
+            })
+            .count()
+    };
+    assert!(
+        distintos(&sin.imagen, &fila.imagen) > 20,
+        "sin ojo al pasar por la fila"
+    );
+    assert!(
+        distintos(&fila.imagen, &ojo.imagen) > 20,
+        "el ojo no se resalta"
+    );
+}
+
+#[test]
+fn instantaneas_del_ojo_para_ocultar() {
+    let modelo = desplegable(&audio(40, false), &Preferencias::default());
+    for (tema, nombre_tema) in TEMAS {
+        for (escala, nombre_escala) in [(1.0, "100"), (1.5, "150")] {
+            let img = pintor()
+                .dibujar_desplegable(&modelo, Some(Resalte::Ocultar(2)), tema, escala)
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(
+                &format!("desplegable-ocultar-{nombre_tema}-{nombre_escala}"),
+                &img,
+            );
         }
     }
 }
