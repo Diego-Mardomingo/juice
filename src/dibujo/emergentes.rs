@@ -29,6 +29,7 @@ use super::{
 };
 use crate::menu::{Elemento, IconoMenu, Menu};
 use crate::nucleo::{Indicador, TipoDispositivo};
+use crate::selector::ModeloSelector;
 
 /// Qué enseña la ficha.
 #[derive(Debug, Clone, Copy)]
@@ -37,6 +38,8 @@ pub enum Ficha<'a> {
     Indicador(&'a Indicador),
     /// "Sin dispositivos conectados", sobre la jarra.
     Jarra,
+    /// "Salida de audio · <nombre>" y el Volumen, sobre el Selector.
+    Selector(&'a ModeloSelector),
 }
 
 /// Rectángulo en píxeles dentro de una imagen.
@@ -88,7 +91,7 @@ const SOMBRA_Y: f32 = 8.0;
 const SOMBRA_DIFUMINADO: f32 = 24.0;
 
 /// Ficha: relleno (arriba, derecha, abajo, izquierda) y separación entre sus dos líneas.
-const RELLENO_FICHA: (f32, f32, f32, f32) = (10.0, 14.0, 11.0, 12.0);
+pub(super) const RELLENO_FICHA: (f32, f32, f32, f32) = (10.0, 14.0, 11.0, 12.0);
 const SEPARACION_LINEAS_FICHA: f32 = 6.0;
 const ICONO_FICHA: f32 = 14.0;
 const NOMBRE_FICHA: f32 = 12.0;
@@ -122,18 +125,18 @@ const TRAZO_MARCA: f32 = 1.8;
 const TRAZO_FLECHA: f32 = 2.0;
 
 /// Colores de la superficie común en un tema.
-struct Paleta {
-    superficie: D2D1_COLOR_F,
-    borde: D2D1_COLOR_F,
-    texto: D2D1_COLOR_F,
-    suave: D2D1_COLOR_F,
-    hover: D2D1_COLOR_F,
-    separador: D2D1_COLOR_F,
+pub(super) struct Paleta {
+    pub(super) superficie: D2D1_COLOR_F,
+    pub(super) borde: D2D1_COLOR_F,
+    pub(super) texto: D2D1_COLOR_F,
+    pub(super) suave: D2D1_COLOR_F,
+    pub(super) hover: D2D1_COLOR_F,
+    pub(super) separador: D2D1_COLOR_F,
     /// Opacidad de la sombra negra.
-    sombra: f32,
+    pub(super) sombra: f32,
 }
 
-fn paleta(tema: Tema) -> Paleta {
+pub(super) fn paleta(tema: Tema) -> Paleta {
     match tema {
         Tema::Oscuro => Paleta {
             superficie: rgba(0x2B2B2B, 1.0),
@@ -181,7 +184,7 @@ fn trazados(icono: IconoMenu) -> &'static [&'static str] {
         IconoMenu::Ninguno | IconoMenu::Dispositivo(_) => &[],
     }
 }
-const MARCA: &str = "M5 12l5 5l10-10";
+pub(super) const MARCA: &str = "M5 12l5 5l10-10";
 const FLECHA: &str = "M9 6l6 6l-6 6";
 
 impl Pintor {
@@ -268,6 +271,7 @@ impl Pintor {
                     Ok(())
                 })
             }
+            Ficha::Selector(selector) => self.ficha_selector(selector, tema, escala),
             Ficha::Jarra => {
                 let texto = self.texto(
                     crate::nucleo::TEXTO_JARRA,
@@ -505,7 +509,7 @@ impl Pintor {
 
     /// Superficie común de `ancho`×`alto` px (fondo, borde y radio del tema) con su sombra
     /// alrededor. `contenido` dibuja encima con la esquina de la superficie en (x0, y0).
-    fn superficie(
+    pub(super) fn superficie(
         &self,
         ancho: f32,
         alto: f32,
@@ -580,7 +584,7 @@ impl Pintor {
     /// Dibuja los `trazados` SVG (rejilla de 24) en un cuadrado de `lado` px con la esquina
     /// en (x, y), con un trazo de `grosor` unidades de la rejilla.
     #[allow(clippy::too_many_arguments)]
-    fn trazos(
+    pub(super) fn trazos(
         &self,
         rt: &ID2D1RenderTarget,
         trazados: &[&str],
@@ -758,7 +762,7 @@ fn piezas_svg(d: &str) -> Option<Vec<PiezaSvg>> {
 
 /// Escribe `texto` con su caja de línea centrada en vertical en la franja que empieza en
 /// `y` y mide `alto`, empezando en la columna `x`.
-fn escribir(
+pub(super) fn escribir(
     rt: &ID2D1RenderTarget,
     texto: &Texto,
     x: f32,
@@ -771,7 +775,7 @@ fn escribir(
 }
 
 /// Grosor en píxeles de una línea de 1 DIP: nunca menos de un píxel entero.
-fn grosor_borde(s: f32) -> f32 {
+pub(super) fn grosor_borde(s: f32) -> f32 {
     s.round().max(1.0)
 }
 

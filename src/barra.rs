@@ -16,7 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::MapWindowPoints;
+use windows::Win32::Graphics::Gdi::{MapWindowPoints, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
@@ -31,8 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     OBJID_WINDOW, PostMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
+    WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Result, w};
 
@@ -40,10 +40,21 @@ use crate::dibujo::{Dibujado, Tema, zona_en};
 use crate::emergente::pintar_capa;
 use crate::vigia::Entorno;
 
-/// Mensaje que la ventana del Widget envía a su dueño al hacer clic (izquierdo o derecho).
+/// Mensaje que la ventana del Widget envía a su dueño al hacer clic derecho.
 /// `wparam` lleva el HWND que estaba en primer plano antes del clic (o 0); `lparam`, la
 /// zona del Widget bajo el puntero (índice en [`Dibujado::zonas`]) o -1 si no hay ninguna.
 pub const WM_JUICE_MENU: u32 = WM_APP + 1;
+
+/// Como [`WM_JUICE_MENU`], con el botón izquierdo: sobre el Selector abre el desplegable;
+/// en lo demás, el mismo menú.
+pub const WM_JUICE_CLIC_IZQUIERDO: u32 = WM_APP + 8;
+
+/// Clic central sobre el Widget. `lparam` lleva la zona bajo el puntero o -1.
+pub const WM_JUICE_CENTRAL: u32 = WM_APP + 9;
+
+/// Rueda del ratón sobre el Widget. `wparam` lleva el giro con signo (en unidades de
+/// `WHEEL_DELTA`, positivo hacia arriba) y `lparam`, la zona bajo el puntero o -1.
+pub const WM_JUICE_RUEDA: u32 = WM_APP + 10;
 
 /// Mensaje que la ventana del Widget envía a su dueño cuando cambia la zona bajo el ratón.
 /// `lparam` lleva la zona (índice en [`Dibujado::zonas`]) o -1 si el ratón ha salido.
@@ -335,18 +346,43 @@ unsafe extern "system" fn procedimiento(
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_MBUTTONUP => {
                 devolver_el_foco();
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let zona = ZONAS.with_borrow(|zonas| zona_en(zonas, x));
+                avisar_al_dueno(hwnd, WM_JUICE_CENTRAL, WPARAM(0), lparam_de_zona(zona));
                 LRESULT(0)
             }
-            // Los dos clics abren el mismo menú; el dueño devuelve después el foco.
+            // La rueda llega con el puntero en coordenadas de pantalla.
+            WM_MOUSEWHEEL => {
+                let giro = ((wparam.0 >> 16) & 0xFFFF) as i16 as isize;
+                let mut punto = POINT {
+                    x: (lparam.0 & 0xFFFF) as i16 as i32,
+                    y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
+                };
+                let _ = ScreenToClient(hwnd, &mut punto);
+                let zona = ZONAS.with_borrow(|zonas| zona_en(zonas, punto.x));
+                avisar_al_dueno(
+                    hwnd,
+                    WM_JUICE_RUEDA,
+                    WPARAM(giro as usize),
+                    lparam_de_zona(zona),
+                );
+                LRESULT(0)
+            }
+            // El dueño decide qué abre cada clic y devuelve después el foco.
             WM_LBUTTONUP | WM_RBUTTONUP => {
                 let previa = PRIMER_PLANO_PREVIO.get();
                 let x = (lparam.0 & 0xFFFF) as i16 as i32;
                 let zona = ZONAS.with_borrow(|zonas| zona_en(zonas, x));
+                let mensaje = if msg == WM_LBUTTONUP {
+                    WM_JUICE_CLIC_IZQUIERDO
+                } else {
+                    WM_JUICE_MENU
+                };
                 avisar_al_dueno(
                     hwnd,
-                    WM_JUICE_MENU,
+                    mensaje,
                     WPARAM(previa.0 as usize),
-                    LPARAM(zona.map_or(-1, |i| i as isize)),
+                    lparam_de_zona(zona),
                 );
                 LRESULT(0)
             }
@@ -389,9 +425,12 @@ fn avisar_al_dueno(widget: HWND, mensaje: u32, wparam: WPARAM, lparam: LPARAM) {
     }
 }
 
+fn lparam_de_zona(zona: Option<usize>) -> LPARAM {
+    LPARAM(zona.map_or(-1, |i| i as isize))
+}
+
 fn avisar_zona(widget: HWND, zona: Option<usize>) {
-    let zona = LPARAM(zona.map_or(-1, |i| i as isize));
-    avisar_al_dueno(widget, WM_JUICE_RATON, WPARAM(0), zona);
+    avisar_al_dueno(widget, WM_JUICE_RATON, WPARAM(0), lparam_de_zona(zona));
 }
 
 /// Si el clic dejó Windows sin ventana en primer plano, se la devuelve a la que la tenía.

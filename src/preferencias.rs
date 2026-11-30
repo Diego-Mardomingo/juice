@@ -29,6 +29,8 @@ pub struct Preferencias {
     /// Ya se hizo el primer arranque (el que activa el inicio con Windows): los siguientes
     /// no lo vuelven a activar aunque el usuario lo haya desactivado.
     pub primer_arranque_hecho: bool,
+    /// El usuario ha quitado el Selector de audio del Widget (por defecto se ve).
+    pub selector_oculto: bool,
     /// Lo que se recuerda de cada Dispositivo, por su identidad estable.
     pub dispositivos: BTreeMap<String, Recuerdo>,
 }

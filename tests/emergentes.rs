@@ -9,7 +9,7 @@ mod comun;
 use comun::comprobar_instantanea;
 use juice::dibujo::{Ficha, Imagen, Pintor, Tema};
 use juice::menu::{Accion, Cabecera, Elemento, IconoMenu, Menu, Opcion, menu_general};
-use juice::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
+use juice::nucleo::{Indicador, ModeloIndicadores, TipoDispositivo, Tramo};
 use juice::preferencias::Preferencias;
 
 const TEMAS: [(Tema, &str); 2] = [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")];
@@ -276,10 +276,12 @@ fn el_indicador_bajo_el_raton_tiene_un_fondo_suave() {
     let mut otro = sonoflow();
     otro.nivel = 30;
     otro.tramo = Tramo::Naranja;
-    let modelo = ModeloWidget::Indicadores(vec![sonoflow(), otro]);
+    let modelo = ModeloIndicadores::Indicadores(vec![sonoflow(), otro]);
     let p = pintor();
     for (tema, alfa) in [(Tema::Oscuro, 0.08), (Tema::Claro, 0.06)] {
-        let d = p.dibujar_widget(&modelo, tema, 1.0, 48, Some(1)).unwrap();
+        let d = p
+            .dibujar_indicadores(&modelo, tema, 1.0, 48, Some(1))
+            .unwrap();
         // Cuántas columnas de cada zona tienen el fondo suave en la fila 6 (por encima de
         // los iconos y por debajo del borde del resalte).
         let con_fondo = |zona: usize| {
@@ -294,19 +296,19 @@ fn el_indicador_bajo_el_raton_tiene_un_fondo_suave() {
         assert_eq!(con_fondo(0), 0, "{tema:?}");
         assert!(con_fondo(1) > 40, "{tema:?}: {}", con_fondo(1));
 
-        let sin = p.dibujar_widget(&modelo, tema, 1.0, 48, None).unwrap();
+        let sin = p.dibujar_indicadores(&modelo, tema, 1.0, 48, None).unwrap();
         assert!(sin.imagen.pixeles != d.imagen.pixeles);
     }
 }
 
 #[test]
 fn instantaneas_del_indicador_resaltado() {
-    let modelo = ModeloWidget::Indicadores(vec![sonoflow()]);
+    let modelo = ModeloIndicadores::Indicadores(vec![sonoflow()]);
     for (tema, nombre_tema) in TEMAS {
         for (escala, nombre_escala) in ESCALAS {
             let alto = (48.0 * escala).round() as u32;
             let img = pintor()
-                .dibujar_widget(&modelo, tema, escala, alto, Some(0))
+                .dibujar_indicadores(&modelo, tema, escala, alto, Some(0))
                 .unwrap()
                 .imagen;
             comprobar_instantanea(&format!("resaltado-{nombre_tema}-{nombre_escala}"), &img);
@@ -362,10 +364,10 @@ const LIMA: (u8, u8, u8) = (0x84, 0xCC, 0x16);
 
 #[test]
 fn un_indicador_atenuado_se_ve_al_40_por_ciento_con_la_pila_en_gris() {
-    let modelo = ModeloWidget::Indicadores(vec![sonoflow_atenuado()]);
+    let modelo = ModeloIndicadores::Indicadores(vec![sonoflow_atenuado()]);
     for (tema, _) in TEMAS {
         let d = pintor()
-            .dibujar_widget(&modelo, tema, 1.0, 48, None)
+            .dibujar_indicadores(&modelo, tema, 1.0, 48, None)
             .unwrap();
         let alfa_maximo = d
             .imagen
@@ -413,14 +415,14 @@ fn la_ficha_de_un_atenuado_lleva_la_pila_en_gris() {
 fn instantaneas_del_fijado_atenuado() {
     let mut raton = sonoflow();
     raton.tipo = TipoDispositivo::Raton;
-    let modelo = ModeloWidget::Indicadores(vec![raton, sonoflow_atenuado()]);
+    let modelo = ModeloIndicadores::Indicadores(vec![raton, sonoflow_atenuado()]);
     let atenuado = sonoflow_atenuado();
     for (tema, nombre_tema) in TEMAS {
         for (escala, nombre_escala) in ESCALAS {
             let alto = (48.0 * escala).round() as u32;
             let p = pintor();
             let img = p
-                .dibujar_widget(&modelo, tema, escala, alto, None)
+                .dibujar_indicadores(&modelo, tema, escala, alto, None)
                 .unwrap()
                 .imagen;
             comprobar_instantanea(&format!("atenuado-{nombre_tema}-{nombre_escala}"), &img);

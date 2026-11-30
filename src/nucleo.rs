@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::menu::Accion;
 use crate::preferencias::{Preferencias, Recuerdo, UltimoNivel};
+use crate::selector::ModeloSelector;
 
 /// Tipo de Dispositivo: decide el icono de su Indicador.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,11 +85,60 @@ pub struct Indicador {
 
 /// Lo que el Widget tiene que pintar.
 #[derive(Debug, Clone, PartialEq)]
-pub enum ModeloWidget {
+pub enum ModeloIndicadores {
     /// No hay ningún Indicador que mostrar: se pinta la jarra de juice.
     Jarra,
     /// Indicadores de izquierda a derecha.
     Indicadores(Vec<Indicador>),
+}
+
+/// El Widget entero: el Selector de audio (si se ve) a la izquierda y los Indicadores.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModeloWidget {
+    /// El Selector de audio, si se ve.
+    pub selector: Option<ModeloSelector>,
+    /// Los Indicadores, o la jarra si no hay ninguno (que solo se pinta si tampoco hay
+    /// Selector).
+    pub indicadores: ModeloIndicadores,
+}
+
+/// Lo que hay en una zona del Widget.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Zona<'a> {
+    /// La jarra de juice (no hay nada más que pintar).
+    Jarra,
+    /// El Selector de audio.
+    Selector(&'a ModeloSelector),
+    /// Un Indicador.
+    Indicador(&'a Indicador),
+}
+
+impl ModeloWidget {
+    /// La jarra solo se pinta si no hay ni Indicadores ni Selector.
+    pub fn muestra_jarra(&self) -> bool {
+        self.selector.is_none() && matches!(self.indicadores, ModeloIndicadores::Jarra)
+    }
+
+    /// Los Indicadores a pintar (ninguno si no hay).
+    pub fn lista_indicadores(&self) -> &[Indicador] {
+        match &self.indicadores {
+            ModeloIndicadores::Indicadores(i) => i,
+            ModeloIndicadores::Jarra => &[],
+        }
+    }
+
+    /// Qué hay en la zona `i` del Widget, de izquierda a derecha: el Selector (si se ve) y
+    /// después los Indicadores; o solo la jarra.
+    pub fn zona(&self, i: usize) -> Option<Zona<'_>> {
+        if self.muestra_jarra() {
+            return (i == 0).then_some(Zona::Jarra);
+        }
+        match &self.selector {
+            Some(s) if i == 0 => Some(Zona::Selector(s)),
+            Some(_) => self.lista_indicadores().get(i - 1).map(Zona::Indicador),
+            None => self.lista_indicadores().get(i).map(Zona::Indicador),
+        }
+    }
 }
 
 /// Texto de la ficha de la jarra.
@@ -114,7 +164,11 @@ fn puesto_de_familia(id: &str) -> usize {
 /// - orden estable: el ratón VXE primero, después los cascos JBL y después por nombre sin
 ///   distinguir mayúsculas (a igual nombre, por identidad), así un Fijado conserva su sitio
 ///   al desconectarse.
-pub fn componer(lecturas: &[Lectura], preferencias: &Preferencias, ahora: u64) -> ModeloWidget {
+pub fn componer(
+    lecturas: &[Lectura],
+    preferencias: &Preferencias,
+    ahora: u64,
+) -> ModeloIndicadores {
     let conectados: Vec<&Lectura> = lecturas.iter().filter(|l| l.conectado).collect();
     let mut indicadores: Vec<Indicador> = conectados
         .iter()
@@ -162,9 +216,9 @@ pub fn componer(lecturas: &[Lectura], preferencias: &Preferencias, ahora: u64) -
         )
     });
     if indicadores.is_empty() {
-        ModeloWidget::Jarra
+        ModeloIndicadores::Jarra
     } else {
-        ModeloWidget::Indicadores(indicadores)
+        ModeloIndicadores::Indicadores(indicadores)
     }
 }
 
@@ -213,7 +267,16 @@ pub fn aplicar(preferencias: &mut Preferencias, accion: &Accion, lecturas: &[Lec
             }
             _ => false,
         },
-        Accion::Refrescar | Accion::AlternarInicio | Accion::Salir => false,
+        Accion::AlternarSelector => {
+            preferencias.selector_oculto = !preferencias.selector_oculto;
+            true
+        }
+        Accion::Refrescar
+        | Accion::AlternarInicio
+        | Accion::Salir
+        | Accion::Volumen(_)
+        | Accion::AlternarSilencio
+        | Accion::ElegirSalida(_) => false,
     }
 }
 

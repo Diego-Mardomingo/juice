@@ -1,6 +1,7 @@
 //! Costura 1 — Núcleo: modelo de los menús de juice y navegación por ellos.
 
 use juice::menu::{Accion, Elemento, IconoMenu, Menu, Opcion, menu_general};
+use juice::nucleo::aplicar;
 use juice::preferencias::Preferencias;
 
 /// Textos de las opciones del menú, con "—" en cada separador.
@@ -15,13 +16,14 @@ fn textos(menu: &Menu) -> Vec<&str> {
 }
 
 #[test]
-fn el_menu_general_tiene_refrescar_ocultos_iniciar_con_windows_y_salir() {
+fn el_menu_general_tiene_refrescar_ocultos_salida_de_audio_iniciar_con_windows_y_salir() {
     let menu = menu_general(&Preferencias::default(), true);
     assert_eq!(
         textos(&menu),
         [
             "Refrescar ahora",
             "Dispositivos ocultos",
+            "Salida de audio",
             "Iniciar con Windows",
             "—",
             "Salir"
@@ -71,10 +73,43 @@ fn cada_opcion_del_menu_general_lleva_su_icono_y_su_accion() {
         [
             (IconoMenu::Refrescar, Some(Accion::Refrescar)),
             (IconoMenu::Ojo, None),
+            (IconoMenu::Ninguno, Some(Accion::AlternarSelector)),
             (IconoMenu::Ninguno, Some(Accion::AlternarInicio)),
             (IconoMenu::Salir, Some(Accion::Salir)),
         ]
     );
+}
+
+/// La opción del menú con este texto.
+fn opcion_con_texto<'a>(menu: &'a Menu, texto: &str) -> &'a Opcion {
+    menu.elementos
+        .iter()
+        .find_map(|e| match e {
+            Elemento::Opcion(o) if o.texto == texto => Some(o),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sin la opción {texto}"))
+}
+
+#[test]
+fn salida_de_audio_esta_marcada_mientras_se_ve_el_selector() {
+    let por_defecto = menu_general(&Preferencias::default(), false);
+    assert!(opcion_con_texto(&por_defecto, "Salida de audio").marcada);
+    let oculto = Preferencias {
+        selector_oculto: true,
+        ..Preferencias::default()
+    };
+    let menu = menu_general(&oculto, false);
+    assert!(!opcion_con_texto(&menu, "Salida de audio").marcada);
+}
+
+#[test]
+fn alternar_el_selector_lo_quita_y_lo_vuelve_a_poner() {
+    let mut preferencias = Preferencias::default();
+    assert!(aplicar(&mut preferencias, &Accion::AlternarSelector, &[]));
+    assert!(preferencias.selector_oculto);
+    assert!(aplicar(&mut preferencias, &Accion::AlternarSelector, &[]));
+    assert!(!preferencias.selector_oculto);
 }
 
 // ---------- Teclado ----------

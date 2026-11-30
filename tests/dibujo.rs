@@ -10,19 +10,19 @@ mod comun;
 
 use comun::comprobar_instantanea;
 use juice::dibujo::{Dibujado, Imagen, Pintor, Tema, codificar_png, decodificar_png, zona_en};
-use juice::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
+use juice::nucleo::{Indicador, ModeloIndicadores, TipoDispositivo, Tramo};
 
 const ALTO_BARRA_DIP: f32 = 48.0;
 
-fn dibujar_con_zonas(modelo: &ModeloWidget, tema: Tema, escala: f32) -> Dibujado {
+fn dibujar_con_zonas(modelo: &ModeloIndicadores, tema: Tema, escala: f32) -> Dibujado {
     let pintor = Pintor::nuevo().expect("crear el Pintor");
     let alto = (ALTO_BARRA_DIP * escala).round() as u32;
     pintor
-        .dibujar_widget(modelo, tema, escala, alto, None)
+        .dibujar_indicadores(modelo, tema, escala, alto, None)
         .expect("dibujar")
 }
 
-fn dibujar(modelo: &ModeloWidget, tema: Tema, escala: f32) -> Imagen {
+fn dibujar(modelo: &ModeloIndicadores, tema: Tema, escala: f32) -> Imagen {
     dibujar_con_zonas(modelo, tema, escala).imagen
 }
 
@@ -47,7 +47,7 @@ const NARANJA: (u8, u8, u8) = (0xF9, 0x73, 0x16);
 
 #[test]
 fn la_jarra_ocupa_el_alto_de_la_barra() {
-    let img = dibujar(&ModeloWidget::Jarra, Tema::Oscuro, 1.5);
+    let img = dibujar(&ModeloIndicadores::Jarra, Tema::Oscuro, 1.5);
     assert_eq!(img.alto, 72);
     assert!(img.ancho > 0);
     assert_eq!(img.pixeles.len(), (img.ancho * img.alto * 4) as usize);
@@ -56,18 +56,18 @@ fn la_jarra_ocupa_el_alto_de_la_barra() {
 #[test]
 fn la_jarra_lleva_zumo_de_naranja() {
     for tema in [Tema::Claro, Tema::Oscuro] {
-        let img = dibujar(&ModeloWidget::Jarra, tema, 1.0);
+        let img = dibujar(&ModeloIndicadores::Jarra, tema, 1.0);
         assert!(colores_opacos(&img).contains(&ZUMO), "sin zumo en {tema:?}");
     }
 }
 
 #[test]
 fn el_contorno_de_la_jarra_sigue_el_tema_de_la_barra() {
-    let oscuro = colores_opacos(&dibujar(&ModeloWidget::Jarra, Tema::Oscuro, 1.5));
+    let oscuro = colores_opacos(&dibujar(&ModeloIndicadores::Jarra, Tema::Oscuro, 1.5));
     assert!(oscuro.contains(&TEXTO_OSCURO));
     assert!(!oscuro.contains(&TEXTO_CLARO));
 
-    let claro = colores_opacos(&dibujar(&ModeloWidget::Jarra, Tema::Claro, 1.5));
+    let claro = colores_opacos(&dibujar(&ModeloIndicadores::Jarra, Tema::Claro, 1.5));
     assert!(claro.contains(&TEXTO_CLARO));
     assert!(!claro.contains(&TEXTO_OSCURO));
 }
@@ -75,7 +75,7 @@ fn el_contorno_de_la_jarra_sigue_el_tema_de_la_barra() {
 #[test]
 fn fuera_del_dibujo_el_widget_es_transparente() {
     // Sin marco ni fondo: las esquinas no tienen nada.
-    let img = dibujar(&ModeloWidget::Jarra, Tema::Oscuro, 1.0);
+    let img = dibujar(&ModeloIndicadores::Jarra, Tema::Oscuro, 1.0);
     let alfa = |x: u32, y: u32| img.pixeles[((y * img.ancho + x) * 4 + 3) as usize];
     let (u, v) = (img.ancho - 1, img.alto - 1);
     assert_eq!(
@@ -97,8 +97,8 @@ fn indicador(tipo: TipoDispositivo, nivel: u8, tramo: Tramo) -> Indicador {
     }
 }
 
-fn indicadores(lista: &[(TipoDispositivo, u8, Tramo)]) -> ModeloWidget {
-    ModeloWidget::Indicadores(
+fn indicadores(lista: &[(TipoDispositivo, u8, Tramo)]) -> ModeloIndicadores {
+    ModeloIndicadores::Indicadores(
         lista
             .iter()
             .map(|&(tipo, nivel, tramo)| indicador(tipo, nivel, tramo))
@@ -193,7 +193,7 @@ fn cada_tipo_de_dispositivo_tiene_su_propio_icono() {
 
 #[test]
 fn png_ida_y_vuelta_conserva_la_imagen() {
-    let img = dibujar(&ModeloWidget::Jarra, Tema::Claro, 1.25);
+    let img = dibujar(&ModeloIndicadores::Jarra, Tema::Claro, 1.25);
     let vuelta = decodificar_png(&codificar_png(&img).unwrap()).unwrap();
     assert_eq!(vuelta, img);
 }
@@ -217,7 +217,7 @@ fn columnas_con(img: &Imagen, color: (u8, u8, u8)) -> Vec<u32> {
 #[test]
 fn la_jarra_es_una_sola_zona_que_ocupa_todo_el_widget() {
     for escala in ESCALAS {
-        let d = dibujar_con_zonas(&ModeloWidget::Jarra, Tema::Oscuro, escala);
+        let d = dibujar_con_zonas(&ModeloIndicadores::Jarra, Tema::Oscuro, escala);
         assert_eq!(d.zonas.len(), 1, "escala {escala}");
         assert_eq!(d.zonas[0], 0..d.imagen.ancho, "escala {escala}");
     }
@@ -285,7 +285,7 @@ fn fuera_del_widget_el_puntero_no_esta_sobre_ninguna_zona() {
 fn instantaneas_de_la_jarra() {
     for (tema, nombre_tema) in [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")] {
         for (escala, nombre_escala) in [(1.0, "100"), (1.25, "125"), (1.5, "150")] {
-            let img = dibujar(&ModeloWidget::Jarra, tema, escala);
+            let img = dibujar(&ModeloIndicadores::Jarra, tema, escala);
             comprobar_instantanea(&format!("jarra-{nombre_tema}-{nombre_escala}"), &img);
         }
     }

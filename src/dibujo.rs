@@ -39,10 +39,18 @@ use windows::Win32::System::Com::{
 use windows::core::{HSTRING, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
+use crate::nucleo::{Indicador, ModeloIndicadores, ModeloWidget, TipoDispositivo, Tramo};
+use crate::selector::ModeloSelector;
 
+mod audio;
 mod emergentes;
+use audio::HUECO_SEPARACION_SELECTOR;
+pub use audio::{DesplegableDibujado, Objetivo};
 pub use emergentes::{Caja, Emergente, Ficha, MenuDibujado};
+
+/// Barra vertical entre el Selector y los Indicadores: alto y opacidad (`currentColor`).
+const ALTO_SEPARACION_SELECTOR: f32 = 18.0;
+const OPACIDAD_SEPARACION_SELECTOR: f32 = 0.28;
 
 /// Tema de la barra de tareas (no el de las aplicaciones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -252,6 +260,24 @@ impl Pintor {
     /// Dibuja el Widget a la `escala` dada, con `alto` píxeles (el alto de la barra).
     /// El ancho lo decide el contenido. La zona `resaltada` (la que está bajo el ratón)
     /// lleva un fondo suave.
+    pub fn dibujar_indicadores(
+        &self,
+        modelo: &ModeloIndicadores,
+        tema: Tema,
+        escala: f32,
+        alto: u32,
+        resaltada: Option<usize>,
+    ) -> Result<Dibujado> {
+        let barra = ModeloWidget {
+            selector: None,
+            indicadores: modelo.clone(),
+        };
+        self.dibujar_widget(&barra, tema, escala, alto, resaltada)
+    }
+
+    /// Dibuja el Widget entero: el Selector (si se ve), una barra vertical de separación y
+    /// los Indicadores; o la jarra si no hay nada. Las zonas van en el orden de
+    /// [`ModeloWidget::zona`].
     pub fn dibujar_widget(
         &self,
         modelo: &ModeloWidget,
@@ -260,34 +286,39 @@ impl Pintor {
         alto: u32,
         resaltada: Option<usize>,
     ) -> Result<Dibujado> {
-        match modelo {
-            ModeloWidget::Jarra => {
-                let ancho = ((2.0 * MARGEN + LADO_JARRA) * escala).ceil() as u32;
-                let lado_px = LADO_JARRA * escala;
-                let x = (MARGEN * escala).round();
-                let y = ((alto as f32 - lado_px) / 2.0).round();
-                let imagen = self.pintar(ancho, alto, |rt| {
-                    if resaltada == Some(0) {
-                        resalte(rt, x, x + lado_px, alto, escala, tema)?;
-                    }
-                    self.jarra(rt, x, y, lado_px, tema)
-                })?;
-                Ok(Dibujado {
-                    imagen,
-                    // Una sola zona (la jarra) que va de 0 a `ancho`.
-                    zonas: std::iter::once(0..ancho).collect(),
-                })
-            }
-            ModeloWidget::Indicadores(indicadores) => {
-                self.dibujar_indicadores(indicadores, tema, escala, alto, resaltada)
-            }
+        if !modelo.muestra_jarra() {
+            return self.dibujar_fila(
+                modelo.selector.as_ref(),
+                modelo.lista_indicadores(),
+                tema,
+                escala,
+                alto,
+                resaltada,
+            );
         }
+        let ancho = ((2.0 * MARGEN + LADO_JARRA) * escala).ceil() as u32;
+        let lado_px = LADO_JARRA * escala;
+        let x = (MARGEN * escala).round();
+        let y = ((alto as f32 - lado_px) / 2.0).round();
+        let imagen = self.pintar(ancho, alto, |rt| {
+            if resaltada == Some(0) {
+                resalte(rt, x, x + lado_px, alto, escala, tema)?;
+            }
+            self.jarra(rt, x, y, lado_px, tema)
+        })?;
+        Ok(Dibujado {
+            imagen,
+            // Una sola zona (la jarra) que va de 0 a `ancho`.
+            zonas: std::iter::once(0..ancho).collect(),
+        })
     }
 
-    /// Fila de Indicadores de izquierda a derecha, centrada en vertical.
-    /// Las posiciones se redondean a píxeles enteros para que el dibujo sea nítido.
-    fn dibujar_indicadores(
+    /// Fila de izquierda a derecha, centrada en vertical: el Selector, la separación y los
+    /// Indicadores. Las posiciones se redondean a píxeles enteros para que el dibujo sea
+    /// nítido.
+    fn dibujar_fila(
         &self,
+        selector: Option<&ModeloSelector>,
         indicadores: &[Indicador],
         tema: Tema,
         escala: f32,
@@ -312,9 +343,29 @@ impl Pintor {
 
         let mut x = (MARGEN * escala).round();
         let mut fin = x;
+        // Bordes entre zonas: en mitad de la separación entre dos Indicadores, o en la
+        // barra vertical entre el Selector y los Indicadores.
+        let mut bordes = Vec::with_capacity(indicadores.len());
+        let selector = match selector {
+            Some(modelo) => {
+                let colocado = self.colocar_selector(modelo, x, centro, escala)?;
+                fin = colocado.fin;
+                Some(colocado)
+            }
+            None => None,
+        };
+        let separacion = match (&selector, indicadores.is_empty()) {
+            (Some(_), false) => {
+                let hueco = (HUECO_SEPARACION_SELECTOR * escala).round();
+                let grosor = escala.round().max(1.0);
+                let sx = fin + hueco;
+                bordes.push((sx + grosor / 2.0).round() as u32);
+                x = sx + grosor + hueco;
+                Some(sx)
+            }
+            _ => None,
+        };
         let mut colocados = Vec::with_capacity(indicadores.len());
-        // Bordes entre zonas: en mitad de la separación entre dos Indicadores.
-        let mut bordes = Vec::with_capacity(indicadores.len().saturating_sub(1));
         for (i, indicador) in indicadores.iter().enumerate() {
             if i > 0 {
                 bordes.push(((fin + x) / 2.0).round() as u32);
@@ -348,9 +399,36 @@ impl Pintor {
             let pila_y = (centro - alto_pila / 2.0).round();
             let color_texto = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
             let trazo = self.trazo_redondeado()?;
-            if let Some(c) = resaltada.and_then(|i| colocados.get(i)) {
-                let fin = c.texto_origen.X + c.texto.tinta_izquierda + c.texto.tinta_ancho;
-                resalte(rt, c.icono_x, fin, alto, escala, tema)?;
+            // Las zonas de los Indicadores van detrás de la del Selector.
+            let primera = usize::from(selector.is_some());
+            match (resaltada, &selector) {
+                (Some(0), Some(s)) => resalte(rt, s.inicio, s.fin, alto, escala, tema)?,
+                (Some(i), _) if i >= primera => {
+                    if let Some(c) = colocados.get(i - primera) {
+                        let fin = c.texto_origen.X + c.texto.tinta_izquierda + c.texto.tinta_ancho;
+                        resalte(rt, c.icono_x, fin, alto, escala, tema)?;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(s) = &selector {
+                self.pintar_selector(rt, s, escala, tema)?;
+            }
+            if let Some(sx) = separacion {
+                let mut color = tema.color_texto();
+                color.a = OPACIDAD_SEPARACION_SELECTOR;
+                let pincel = rt.CreateSolidColorBrush(&color, None)?;
+                let alto_barra = (ALTO_SEPARACION_SELECTOR * escala).round();
+                let arriba = (centro - alto_barra / 2.0).round();
+                rt.FillRectangle(
+                    &D2D_RECT_F {
+                        left: sx,
+                        top: arriba,
+                        right: sx + escala.round().max(1.0),
+                        bottom: arriba + alto_barra,
+                    },
+                    &pincel,
+                );
             }
             for c in &colocados {
                 // Un Fijado desconectado se pinta entero al 40 % (en una capa, para que

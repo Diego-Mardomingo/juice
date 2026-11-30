@@ -1,7 +1,7 @@
 //! Costura 1 — Núcleo: Dispositivos Ocultos (ticket 05).
 
 use juice::menu::{Accion, Elemento, IconoMenu, Menu, Opcion, menu_de_indicador, menu_general};
-use juice::nucleo::{Lectura, ModeloWidget, TipoDispositivo, aplicar, componer};
+use juice::nucleo::{Lectura, ModeloIndicadores, TipoDispositivo, aplicar, componer};
 use juice::preferencias::Preferencias;
 
 fn cascos(id: &str, nombre: &str, conectado: bool) -> Lectura {
@@ -14,10 +14,10 @@ fn cascos(id: &str, nombre: &str, conectado: bool) -> Lectura {
     }
 }
 
-fn ids(modelo: &ModeloWidget) -> Vec<&str> {
+fn ids(modelo: &ModeloIndicadores) -> Vec<&str> {
     match modelo {
-        ModeloWidget::Jarra => vec![],
-        ModeloWidget::Indicadores(i) => i.iter().map(|i| i.id.as_str()).collect(),
+        ModeloIndicadores::Jarra => vec![],
+        ModeloIndicadores::Indicadores(i) => i.iter().map(|i| i.id.as_str()).collect(),
     }
 }
 
@@ -45,7 +45,10 @@ fn un_dispositivo_oculto_no_aparece_aunque_este_conectado() {
 fn si_solo_quedan_ocultos_vuelve_la_jarra() {
     let lecturas = [cascos("bt:1", "1MORE SonoFlow", true)];
     let preferencias = ocultando(&lecturas, "bt:1");
-    assert_eq!(componer(&lecturas, &preferencias, 0), ModeloWidget::Jarra);
+    assert_eq!(
+        componer(&lecturas, &preferencias, 0),
+        ModeloIndicadores::Jarra
+    );
 }
 
 #[test]
@@ -65,7 +68,10 @@ fn el_oculto_se_reconoce_por_su_identidad_aunque_cambie_de_nombre() {
     let mut lecturas = vec![cascos("bt:1", "1MORE SonoFlow", true)];
     let preferencias = ocultando(&lecturas, "bt:1");
     lecturas[0].nombre = "Cascos renombrados".into();
-    assert_eq!(componer(&lecturas, &preferencias, 0), ModeloWidget::Jarra);
+    assert_eq!(
+        componer(&lecturas, &preferencias, 0),
+        ModeloIndicadores::Jarra
+    );
 }
 
 #[test]
@@ -145,6 +151,7 @@ fn el_menu_general_sigue_el_orden_de_la_ficha_de_diseno() {
         [
             "Refrescar ahora",
             "Dispositivos ocultos",
+            "Salida de audio",
             "Iniciar con Windows",
             "—",
             "Salir"
@@ -156,7 +163,7 @@ fn el_menu_general_sigue_el_orden_de_la_ficha_de_diseno() {
 fn el_menu_de_un_indicador_tiene_sus_opciones_y_sigue_con_el_menu_general() {
     let lecturas = [cascos("bt:1", "1MORE SonoFlow", true)];
     let preferencias = Preferencias::default();
-    let ModeloWidget::Indicadores(indicadores) = componer(&lecturas, &preferencias, 0) else {
+    let ModeloIndicadores::Indicadores(indicadores) = componer(&lecturas, &preferencias, 0) else {
         panic!("sin Indicadores");
     };
     let menu = menu_de_indicador(&indicadores[0], &preferencias, false);
@@ -171,6 +178,7 @@ fn el_menu_de_un_indicador_tiene_sus_opciones_y_sigue_con_el_menu_general() {
             "—",
             "Refrescar ahora",
             "Dispositivos ocultos",
+            "Salida de audio",
             "Iniciar con Windows",
             "—",
             "Salir"

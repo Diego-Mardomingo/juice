@@ -196,3 +196,18 @@ oculto = true
     );
     assert!(preferencias.es_oculto("bt:1"));
 }
+
+#[test]
+fn el_selector_se_ve_por_defecto_y_se_recuerda_si_se_quita() {
+    let carpeta = CarpetaTemporal::nueva("selector");
+    // Un archivo de antes del Selector: se ve.
+    fs::write(carpeta.archivo(), "primer_arranque_hecho = true\n").unwrap();
+    assert!(!Preferencias::cargar_de(&carpeta.archivo()).selector_oculto);
+
+    let preferencias = Preferencias {
+        selector_oculto: true,
+        ..Preferencias::default()
+    };
+    preferencias.guardar_en(&carpeta.archivo()).unwrap();
+    assert!(Preferencias::cargar_de(&carpeta.archivo()).selector_oculto);
+}

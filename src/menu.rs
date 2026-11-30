@@ -11,6 +11,14 @@ pub enum Accion {
     Refrescar,
     /// Activar o desactivar "Iniciar con Windows".
     AlternarInicio,
+    /// Mostrar u ocultar el Selector de audio.
+    AlternarSelector,
+    /// Poner el Volumen de la Salida actual (0–100).
+    Volumen(u8),
+    /// Silenciar o quitar el silencio de la Salida actual.
+    AlternarSilencio,
+    /// Hacer predeterminada la Salida con este identificador.
+    ElegirSalida(String),
     Salir,
     /// Fijar el Dispositivo con esta identidad.
     Fijar(String),
@@ -125,6 +133,14 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                     cabecera: None,
                     elementos: ocultos,
                 }),
+            }),
+            Elemento::Opcion(Opcion {
+                marcada: !preferencias.selector_oculto,
+                ..Opcion::nueva(
+                    "Salida de audio",
+                    IconoMenu::Ninguno,
+                    Accion::AlternarSelector,
+                )
             }),
             Elemento::Opcion(Opcion {
                 marcada: inicio_activo,

@@ -1,14 +1,19 @@
-//! Ventanas emergentes de juice: la ficha (al pasar el ratón) y los menús, con el estilo
-//! propio de la variante A "Ficha". Son ventanas en capas (alfa por píxel) encima de la
-//! barra, dibujadas por el Pintor.
+//! Ventanas emergentes de juice: la ficha (al pasar el ratón), los menús y el desplegable
+//! de Salidas de audio, con el estilo propio de la variante A "Ficha". Son ventanas en
+//! capas (alfa por píxel) encima de la barra, dibujadas por el Pintor.
 //!
 //! - La ficha no se activa ni recibe el ratón: solo se enseña y se esconde.
 //! - El menú se activa para recibir el teclado (flechas, Intro, Esc) y se cierra al elegir,
 //!   al hacer clic fuera (pierde la activación) o con Esc. Al elegir avisa a su dueño con
 //!   [`WM_JUICE_ACCION`] (la acción se recoge con [`tomar_accion`]); al cerrarse, con
 //!   [`WM_JUICE_MENU_CERRADO`].
+//! - El desplegable de Salidas se activa igual que el menú (teclado: flechas, Intro, Esc) y
+//!   se cierra al elegir una Salida, con Esc o al hacer clic fuera; arrastrar el
+//!   deslizador no lo cierra. Manda sus acciones (Volumen, silencio, elegir Salida) como el
+//!   menú y al cerrarse avisa también con [`WM_JUICE_MENU_CERRADO`].
 
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
@@ -20,21 +25,25 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
-    VK_SPACE, VK_UP,
+    GetCapture, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN,
+    VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, IsWindow, LoadCursorW,
     MA_NOACTIVATE, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA,
-    UpdateLayeredWindow, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    UpdateLayeredWindow, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_RBUTTONUP, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
 
-use crate::dibujo::{Caja, Ficha, Imagen, MenuDibujado, Pintor, Tema};
+use crate::dibujo::{
+    Caja, DesplegableDibujado, Ficha, Imagen, MenuDibujado, Objetivo, Pintor, Tema,
+};
 use crate::menu::{Accion, Direccion, Elemento, Menu};
+use crate::selector::{ModeloDesplegable, volumen_con_rueda, volumen_en};
 
 /// El menú ha elegido una acción: el dueño la recoge con [`tomar_accion`].
 pub const WM_JUICE_ACCION: u32 = WM_APP + 5;
@@ -83,11 +92,21 @@ struct Capa {
 
 impl Capa {
     fn crear(dueno: HWND, clase: PCWSTR, estilo: WINDOW_EX_STYLE) -> Result<Self> {
+        Self::crear_con(dueno, clase, estilo, Some(procedimiento))
+    }
+
+    /// Como `crear`, con su propio procedimiento de ventana.
+    fn crear_con(
+        dueno: HWND,
+        clase: PCWSTR,
+        estilo: WINDOW_EX_STYLE,
+        procedimiento: WNDPROC,
+    ) -> Result<Self> {
         unsafe {
             let instancia = GetModuleHandleW(None)?;
             let registro = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
-                lpfnWndProc: Some(procedimiento),
+                lpfnWndProc: procedimiento,
                 hInstance: instancia.into(),
                 hCursor: LoadCursorW(None, IDC_ARROW)?,
                 lpszClassName: clase,
@@ -294,7 +313,8 @@ struct EstadoMenu {
 
 thread_local! {
     static MENU: RefCell<Option<EstadoMenu>> = const { RefCell::new(None) };
-    static ACCION: RefCell<Option<Accion>> = const { RefCell::new(None) };
+    /// Acciones elegidas que el dueño aún no ha recogido, en orden.
+    static ACCIONES: RefCell<VecDeque<Accion>> = const { RefCell::new(VecDeque::new()) };
     /// Cuándo se cerró el último menú porque el usuario hizo clic fuera.
     static CERRADO_POR_CLIC_FUERA: Cell<Option<Instant>> = const { Cell::new(None) };
 }
@@ -357,9 +377,9 @@ pub fn recien_cerrado_por_clic() -> bool {
         .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
 }
 
-/// La acción elegida en el menú, una sola vez.
+/// La siguiente acción elegida en el menú o el desplegable (cada una, una sola vez).
 pub fn tomar_accion() -> Option<Accion> {
-    ACCION.take()
+    ACCIONES.with_borrow_mut(VecDeque::pop_front)
 }
 
 /// Cierra el menú abierto (si lo hay). Con `devolver_foco`, el primer plano vuelve a la
@@ -386,7 +406,7 @@ pub fn cerrar_menu(devolver_foco: bool) {
 
 fn elegir(accion: Accion) {
     let dueno = MENU.with_borrow(|m| m.as_ref().map(|m| m.dueno));
-    ACCION.set(Some(accion));
+    ACCIONES.with_borrow_mut(|a| a.push_back(accion));
     cerrar_menu(true);
     if let Some(dueno) = dueno {
         unsafe {
@@ -762,5 +782,380 @@ unsafe extern "system" fn procedimiento(
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+// ---------- Desplegable de Salidas ----------
+
+const CLASE_DESPLEGABLE: PCWSTR = w!("juice.desplegable");
+
+/// El desplegable «Salida de audio» a la vista.
+struct EstadoDesplegable {
+    dueno: HWND,
+    pintor: Pintor,
+    ancla: Ancla,
+    capa: Capa,
+    modelo: ModeloDesplegable,
+    dibujado: DesplegableDibujado,
+    /// Esquina de la imagen en pantalla.
+    origen: POINT,
+    resaltada: Option<usize>,
+    /// Se está arrastrando el mando del deslizador (con el ratón capturado).
+    arrastrando: bool,
+    siguiendo_raton: bool,
+    /// Última posición del cursor (cliente) vista en un `WM_MOUSEMOVE`, como en el menú.
+    ultimo_cursor: Option<(i32, i32)>,
+    /// Ventana en primer plano antes de abrirlo, para devolverle el foco.
+    anterior: HWND,
+}
+
+thread_local! {
+    static DESPLEGABLE: RefCell<Option<EstadoDesplegable>> = const { RefCell::new(None) };
+}
+
+/// Abre el desplegable encima de la barra, centrado sobre el ancla (el Selector), y le da
+/// el teclado. Cierra antes el menú o el desplegable que hubiera abierto.
+pub fn abrir_desplegable(
+    dueno: HWND,
+    pintor: &Pintor,
+    modelo: ModeloDesplegable,
+    ancla: &Ancla,
+    anterior: HWND,
+) -> Result<()> {
+    cerrar_menu(false);
+    cerrar_desplegable(false);
+    let dibujado = pintor.dibujar_desplegable(&modelo, None, ancla.tema, ancla.escala)?;
+    let origen = colocar_encima(ancla, dibujado.caja);
+    let capa = Capa::crear_con(
+        dueno,
+        CLASE_DESPLEGABLE,
+        WINDOW_EX_STYLE(0),
+        Some(procedimiento_desplegable),
+    )?;
+    let hwnd = capa.hwnd;
+    capa.presentar(&dibujado.imagen, origen)?;
+    DESPLEGABLE.set(Some(EstadoDesplegable {
+        dueno,
+        pintor: pintor.clone(),
+        ancla: *ancla,
+        capa,
+        modelo,
+        dibujado,
+        origen,
+        resaltada: None,
+        arrastrando: false,
+        siguiendo_raton: false,
+        ultimo_cursor: None,
+        anterior,
+    }));
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    Ok(())
+}
+
+/// Vuelve a dibujar el desplegable abierto con `modelo` (el audio ha cambiado). Mientras
+/// se arrastra el deslizador manda el Volumen que marca el ratón, no el que llega de
+/// Windows (que va un poco por detrás).
+pub fn actualizar_desplegable(mut modelo: ModeloDesplegable) {
+    DESPLEGABLE.with(|d| {
+        let Ok(mut d) = d.try_borrow_mut() else {
+            return;
+        };
+        let Some(d) = d.as_mut() else { return };
+        if d.arrastrando {
+            modelo.volumen = d.modelo.volumen;
+        }
+        if d.modelo == modelo {
+            return;
+        }
+        d.modelo = modelo;
+        d.resaltada = d.resaltada.filter(|&i| i < d.modelo.entradas.len());
+        d.repintar();
+    });
+}
+
+/// Cierra el desplegable (si está abierto). Con `devolver_foco`, el primer plano vuelve a
+/// la ventana que lo tenía antes de abrirlo.
+pub fn cerrar_desplegable(devolver_foco: bool) {
+    // El estado sale del préstamo antes de tocar ventanas: destruirlas envía mensajes.
+    let Some(estado) = DESPLEGABLE.with(|d| d.try_borrow_mut().ok().and_then(|mut d| d.take()))
+    else {
+        return;
+    };
+    unsafe {
+        if devolver_foco
+            && !estado.anterior.is_invalid()
+            && IsWindow(Some(estado.anterior)).as_bool()
+        {
+            let _ = SetForegroundWindow(estado.anterior);
+        }
+        let _ = PostMessageW(
+            Some(estado.dueno),
+            WM_JUICE_MENU_CERRADO,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+    drop(estado);
+}
+
+/// Qué ha pasado en el desplegable, decidido con el estado prestado y aplicado después.
+enum EfectoDesplegable {
+    Nada,
+    /// Mandar la acción al dueño sin cerrar (Volumen, silencio).
+    Avisar(Accion),
+    /// Mandar la acción y cerrar devolviendo el foco (elegir una Salida).
+    Elegir(Accion),
+    Cerrar {
+        devolver_foco: bool,
+    },
+}
+
+impl EstadoDesplegable {
+    fn repintar(&mut self) {
+        let Ok(dibujado) = self.pintor.dibujar_desplegable(
+            &self.modelo,
+            self.resaltada,
+            self.ancla.tema,
+            self.ancla.escala,
+        ) else {
+            return;
+        };
+        // Si cambia el número de Salidas cambia el alto: se recoloca sobre la barra.
+        self.origen = colocar_encima(&self.ancla, dibujado.caja);
+        self.dibujado = dibujado;
+        unsafe {
+            let _ = pintar_capa(
+                self.capa.hwnd,
+                &self.dibujado.imagen,
+                Some(self.origen),
+                false,
+            );
+        }
+    }
+
+    fn resaltar(&mut self, fila: Option<usize>) {
+        if self.resaltada != fila {
+            self.resaltada = fila;
+            self.repintar();
+        }
+    }
+
+    /// Pone el Volumen (al momento en el dibujo) y lo manda al dueño si ha cambiado.
+    fn poner_volumen(&mut self, volumen: u8) -> EfectoDesplegable {
+        if self.modelo.volumen == volumen {
+            return EfectoDesplegable::Nada;
+        }
+        self.modelo.volumen = volumen;
+        self.repintar();
+        EfectoDesplegable::Avisar(Accion::Volumen(volumen))
+    }
+
+    fn elegir_salida(&self, i: usize) -> EfectoDesplegable {
+        match self.modelo.entradas.get(i) {
+            Some(e) => EfectoDesplegable::Elegir(Accion::ElegirSalida(e.id.clone())),
+            None => EfectoDesplegable::Nada,
+        }
+    }
+
+    fn al_pulsar(&mut self, hwnd: HWND, x: i32, y: i32) -> EfectoDesplegable {
+        let c = self.dibujado.caja;
+        let dentro = x >= c.x && x < c.x + c.ancho && y >= c.y && y < c.y + c.alto;
+        match self.dibujado.objetivo_en(x, y) {
+            Some(Objetivo::Deslizador) => {
+                self.arrastrando = true;
+                unsafe {
+                    SetCapture(hwnd);
+                }
+                self.poner_volumen(volumen_en(x, self.dibujado.pista.clone()))
+            }
+            Some(Objetivo::Silencio) => {
+                self.modelo.silenciado = !self.modelo.silenciado;
+                self.repintar();
+                EfectoDesplegable::Avisar(Accion::AlternarSilencio)
+            }
+            // Las Salidas se eligen al soltar.
+            Some(Objetivo::Salida(_)) => EfectoDesplegable::Nada,
+            // Clic en la sombra: como un clic fuera.
+            None if !dentro => EfectoDesplegable::Cerrar {
+                devolver_foco: false,
+            },
+            None => EfectoDesplegable::Nada,
+        }
+    }
+
+    fn al_soltar(&mut self, x: i32, y: i32) -> EfectoDesplegable {
+        // El ratón se suelta fuera del préstamo (ver `procedimiento_desplegable`).
+        if self.arrastrando {
+            self.arrastrando = false;
+            return EfectoDesplegable::Nada;
+        }
+        match self.dibujado.objetivo_en(x, y) {
+            Some(Objetivo::Salida(i)) => self.elegir_salida(i),
+            _ => EfectoDesplegable::Nada,
+        }
+    }
+
+    fn al_mover(&mut self, hwnd: HWND, x: i32, y: i32) -> EfectoDesplegable {
+        if self.ultimo_cursor.replace((x, y)) == Some((x, y)) {
+            return EfectoDesplegable::Nada;
+        }
+        if self.arrastrando {
+            return self.poner_volumen(volumen_en(x, self.dibujado.pista.clone()));
+        }
+        if !self.siguiendo_raton {
+            self.siguiendo_raton = true;
+            seguir_salida_del_raton(hwnd);
+        }
+        let fila = match self.dibujado.objetivo_en(x, y) {
+            Some(Objetivo::Salida(i)) => Some(i),
+            _ => None,
+        };
+        self.resaltar(fila);
+        EfectoDesplegable::Nada
+    }
+
+    fn al_pulsar_tecla(&mut self, tecla: u16) -> EfectoDesplegable {
+        let n = self.modelo.entradas.len();
+        match tecla {
+            t if (t == VK_DOWN.0 || t == VK_UP.0) && n > 0 => {
+                let fila = match (self.resaltada, t == VK_DOWN.0) {
+                    (None, true) => 0,
+                    (None, false) => n - 1,
+                    (Some(i), true) => (i + 1) % n,
+                    (Some(i), false) => (i + n - 1) % n,
+                };
+                self.resaltar(Some(fila));
+                EfectoDesplegable::Nada
+            }
+            t if t == VK_RIGHT.0 => self.poner_volumen(volumen_con_rueda(self.modelo.volumen, 1)),
+            t if t == VK_LEFT.0 => self.poner_volumen(volumen_con_rueda(self.modelo.volumen, -1)),
+            t if t == VK_RETURN.0 || t == VK_SPACE.0 => match self.resaltada {
+                Some(i) => self.elegir_salida(i),
+                None => EfectoDesplegable::Nada,
+            },
+            t if t == VK_ESCAPE.0 => EfectoDesplegable::Cerrar {
+                devolver_foco: true,
+            },
+            _ => EfectoDesplegable::Nada,
+        }
+    }
+}
+
+/// Encola `accion` para el dueño y le avisa.
+fn mandar(dueno: Option<HWND>, accion: Accion) {
+    ACCIONES.with_borrow_mut(|a| a.push_back(accion));
+    if let Some(dueno) = dueno {
+        unsafe {
+            let _ = PostMessageW(Some(dueno), WM_JUICE_ACCION, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+fn aplicar_desplegable(efecto: EfectoDesplegable) {
+    let dueno = || {
+        DESPLEGABLE.with(|d| {
+            d.try_borrow()
+                .ok()
+                .and_then(|d| d.as_ref().map(|d| d.dueno))
+        })
+    };
+    match efecto {
+        EfectoDesplegable::Nada => {}
+        EfectoDesplegable::Avisar(accion) => mandar(dueno(), accion),
+        EfectoDesplegable::Elegir(accion) => {
+            let d = dueno();
+            cerrar_desplegable(true);
+            mandar(d, accion);
+        }
+        EfectoDesplegable::Cerrar { devolver_foco } => cerrar_desplegable(devolver_foco),
+    }
+}
+
+/// Aplica `f` al estado del desplegable si no está prestado.
+fn con_desplegable(
+    f: impl FnOnce(&mut EstadoDesplegable) -> EfectoDesplegable,
+) -> EfectoDesplegable {
+    DESPLEGABLE.with(|d| match d.try_borrow_mut() {
+        Ok(mut d) => d.as_mut().map_or(EfectoDesplegable::Nada, f),
+        Err(_) => EfectoDesplegable::Nada,
+    })
+}
+
+unsafe extern "system" fn procedimiento_desplegable(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            WM_LBUTTONDOWN => {
+                let (x, y) = punto_de(lparam);
+                aplicar_desplegable(con_desplegable(|d| d.al_pulsar(hwnd, x, y)));
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = punto_de(lparam);
+                aplicar_desplegable(con_desplegable(|d| d.al_soltar(x, y)));
+                // Soltar la captura envía WM_CAPTURECHANGED: sin el estado prestado.
+                if GetCapture() == hwnd {
+                    let _ = ReleaseCapture();
+                }
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = punto_de(lparam);
+                aplicar_desplegable(con_desplegable(|d| d.al_mover(hwnd, x, y)));
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                con_desplegable(|d| {
+                    d.siguiendo_raton = false;
+                    if !d.arrastrando {
+                        d.resaltar(None);
+                    }
+                    EfectoDesplegable::Nada
+                });
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                con_desplegable(|d| {
+                    d.arrastrando = false;
+                    EfectoDesplegable::Nada
+                });
+                LRESULT(0)
+            }
+            WM_MOUSEWHEEL => {
+                let giro = ((wparam.0 >> 16) & 0xFFFF) as i16 as i32;
+                aplicar_desplegable(con_desplegable(|d| {
+                    d.poner_volumen(volumen_con_rueda(d.modelo.volumen, pasos_de_rueda(giro)))
+                }));
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                aplicar_desplegable(con_desplegable(|d| d.al_pulsar_tecla(wparam.0 as u16)));
+                LRESULT(0)
+            }
+            // Clic fuera (otra ventana pasa a primer plano): se cierra.
+            WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+                if DESPLEGABLE.with(|d| d.try_borrow().is_ok_and(|d| d.is_some())) {
+                    CERRADO_POR_CLIC_FUERA.set(Some(Instant::now()));
+                    cerrar_desplegable(false);
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}
+
+/// Pasos de rueda de un giro (`WHEEL_DELTA` = 120 por muesca). Las ruedas finas y los
+/// paneles táctiles mandan giros menores: cuentan como un paso.
+pub fn pasos_de_rueda(giro: i32) -> i32 {
+    match giro / 120 {
+        0 => giro.signum(),
+        pasos => pasos,
     }
 }

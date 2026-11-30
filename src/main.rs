@@ -14,20 +14,27 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use juice::audio::{AVISO_VOLUMEN, Audio, WM_JUICE_AUDIO};
 use juice::barra::{
-    Barra, WM_JUICE_MENU, WM_JUICE_RATON, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia,
-    vigilancia_atendida,
+    Barra, WM_JUICE_CENTRAL, WM_JUICE_CLIC_IZQUIERDO, WM_JUICE_MENU, WM_JUICE_RATON,
+    WM_JUICE_RUEDA, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia, vigilancia_atendida,
 };
 use juice::dibujo::{Ficha, Pintor};
 use juice::emergente::{
-    self, Ancla, VentanaFicha, WM_JUICE_ACCION, WM_JUICE_MENU_CERRADO, abrir_menu,
+    self, Ancla, VentanaFicha, WM_JUICE_ACCION, WM_JUICE_MENU_CERRADO, abrir_desplegable,
+    abrir_menu, pasos_de_rueda,
 };
 use juice::inicio::{Inicio, al_arrancar};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
 use juice::menu::{self, menu_de_indicador, menu_general};
-use juice::nucleo::{Lectura, ModeloWidget, aplicar, componer, recordar_lecturas};
+use juice::nucleo::{
+    Lectura, ModeloIndicadores, ModeloWidget, Zona, aplicar, componer, recordar_lecturas,
+};
 use juice::preferencias::Preferencias;
 use juice::registro::registrar;
+use juice::selector::{
+    InstantaneaAudio, ModeloDesplegable, componer_selector, desplegable, volumen_con_rueda,
+};
 use juice::vigia::{Accion, Entorno, decidir};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
@@ -73,6 +80,10 @@ struct Juice {
     tamano_pintado: Cell<Option<(u32, u32)>>,
     /// Último modelo pintado: de él salen la ficha y la cabecera del menú.
     modelo: RefCell<ModeloWidget>,
+    /// Las Salidas de audio (`None` si Core Audio no se pudo preparar).
+    audio: Option<Audio>,
+    /// Última instantánea del audio (`None` si no se ha podido leer).
+    instantanea_audio: Option<InstantaneaAudio>,
     /// La ficha (`None` si no se pudo crear su ventana).
     ficha: Option<VentanaFicha>,
     /// Zona del Widget bajo el ratón.
@@ -116,6 +127,10 @@ fn main() -> Result<()> {
     let ficha = VentanaFicha::crear(control)
         .inspect_err(|e| registrar(format!("ficha: no se pudo crear su ventana: {e}")))
         .ok();
+    let mut audio = Audio::iniciar(control)
+        .inspect_err(|e| registrar(format!("audio: no se pudo preparar Core Audio: {e}")))
+        .ok();
+    let instantanea_audio = audio.as_mut().and_then(leer_audio);
     JUICE.with_borrow_mut(|j| {
         *j = Some(Juice {
             control,
@@ -126,7 +141,12 @@ fn main() -> Result<()> {
             lector,
             lecturas: Vec::new(),
             tamano_pintado: Cell::new(None),
-            modelo: RefCell::new(ModeloWidget::Jarra),
+            modelo: RefCell::new(ModeloWidget {
+                selector: None,
+                indicadores: ModeloIndicadores::Jarra,
+            }),
+            audio,
+            instantanea_audio,
             ficha,
             zona_raton: Cell::new(None),
             ficha_en: Cell::new(None),
@@ -208,10 +228,12 @@ fn al_llegar_lecturas() {
         {
             guardar_preferencias(juice);
         }
-        let hay_atenuados = matches!(
-            &*juice.modelo.borrow(),
-            ModeloWidget::Indicadores(i) if i.iter().any(|i| i.atenuado)
-        );
+        let hay_atenuados = juice
+            .modelo
+            .borrow()
+            .lista_indicadores()
+            .iter()
+            .any(|i| i.atenuado);
         if lecturas == juice.lecturas {
             return hay_atenuados;
         }
@@ -335,7 +357,12 @@ fn redibujar() {
         else {
             return;
         };
-        let modelo = componer(lecturas, &juice.preferencias.borrow(), ahora_unix());
+        let preferencias = juice.preferencias.borrow();
+        let modelo = ModeloWidget {
+            selector: componer_selector(juice.instantanea_audio.as_ref(), &preferencias),
+            indicadores: componer(lecturas, &preferencias, ahora_unix()),
+        };
+        drop(preferencias);
         let resaltada = juice.menu_en.get().or(juice.zona_raton.get());
         let resultado = medir_entorno()
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
@@ -409,11 +436,11 @@ fn mostrar_ficha(zona: usize) {
         let Some(juice) = j else { return };
         let Some(ventana) = &juice.ficha else { return };
         let modelo = juice.modelo.borrow();
-        let ficha = match &*modelo {
-            ModeloWidget::Jarra if zona == 0 => Some(Ficha::Jarra),
-            ModeloWidget::Indicadores(indicadores) => indicadores.get(zona).map(Ficha::Indicador),
-            ModeloWidget::Jarra => None,
-        };
+        let ficha = modelo.zona(zona).map(|z| match z {
+            Zona::Jarra => Ficha::Jarra,
+            Zona::Selector(s) => Ficha::Selector(s),
+            Zona::Indicador(i) => Ficha::Indicador(i),
+        });
         let mostrada = ficha
             .zip(ancla_de(juice, zona))
             .map(|(ficha, ancla)| ventana.mostrar(&juice.pintor, &ficha, &ancla));
@@ -476,9 +503,10 @@ fn al_mover_el_raton(control: HWND, zona: Option<usize>) {
     }
 }
 
-/// Clic sobre la zona `zona` del Widget: abre el menú sobre ella. `anterior` es la ventana
-/// que estaba en primer plano antes del clic.
-fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>) {
+/// Clic sobre la zona `zona` del Widget: abre el menú sobre ella o, con el izquierdo sobre
+/// el Selector, el desplegable de Salidas. `anterior` es la ventana que estaba en primer
+/// plano antes del clic.
+fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>, izquierdo: bool) {
     let zona = zona.unwrap_or(0);
     // Un clic sobre la zona del menú que acaba de cerrarse (el propio clic lo ha cerrado
     // al quitarle el primer plano) no lo vuelve a abrir: hace de interruptor.
@@ -493,19 +521,29 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>) {
         // La marca se lee del registro cada vez que se abre el menú.
         let inicio_activo = Inicio::de_juice().esta_activo();
         let preferencias = juice.preferencias.borrow();
-        let menu = match &*juice.modelo.borrow() {
-            ModeloWidget::Indicadores(indicadores) if zona < indicadores.len() => {
-                menu_de_indicador(&indicadores[zona], &preferencias, inicio_activo)
+        let modelo = juice.modelo.borrow();
+        let emergente = match modelo.zona(zona) {
+            Some(Zona::Selector(_)) if izquierdo => {
+                Emergente::Desplegable(desplegable(juice.instantanea_audio.as_ref()?))
             }
-            _ => menu_general(&preferencias, inicio_activo),
+            Some(Zona::Indicador(indicador)) => {
+                Emergente::Menu(menu_de_indicador(indicador, &preferencias, inicio_activo))
+            }
+            _ => Emergente::Menu(menu_general(&preferencias, inicio_activo)),
         };
-        Some((juice.pintor.clone(), menu, ancla))
+        Some((juice.pintor.clone(), emergente, ancla))
     });
-    let Some((pintor, menu, ancla)) = preparado else {
+    let Some((pintor, emergente, ancla)) = preparado else {
         return;
     };
     // Sin préstamos de JUICE: abrir el menú envía mensajes de ventana.
-    match abrir_menu(control, &pintor, menu, &ancla, anterior) {
+    let abierto = match emergente {
+        Emergente::Menu(menu) => abrir_menu(control, &pintor, menu, &ancla, anterior),
+        Emergente::Desplegable(modelo) => {
+            abrir_desplegable(control, &pintor, modelo, &ancla, anterior)
+        }
+    };
+    match abierto {
         Ok(()) => {
             JUICE.with_borrow(|j| {
                 if let Some(juice) = j {
@@ -516,6 +554,89 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>) {
             redibujar();
         }
         Err(e) => registrar(format!("menú: no se pudo abrir: {e}")),
+    }
+}
+
+/// Lo que abre un clic sobre el Widget.
+enum Emergente {
+    /// El menú general o el de un Indicador.
+    Menu(menu::Menu),
+    /// El desplegable de Salidas (clic izquierdo sobre el Selector).
+    Desplegable(ModeloDesplegable),
+}
+
+/// Clic central: sobre el Selector, silencia o quita el silencio.
+fn al_hacer_clic_central(control: HWND, zona: Option<usize>) {
+    if zona_es_selector(zona) {
+        ejecutar(control, menu::Accion::AlternarSilencio);
+    }
+}
+
+/// Rueda sobre el Selector: sube o baja el Volumen.
+fn al_girar_la_rueda(control: HWND, zona: Option<usize>, giro: i32) {
+    if !zona_es_selector(zona) {
+        return;
+    }
+    let volumen = JUICE.with_borrow(|j| {
+        let audio = j.as_ref()?.instantanea_audio.as_ref()?;
+        Some(volumen_con_rueda(audio.volumen, pasos_de_rueda(giro)))
+    });
+    if let Some(volumen) = volumen {
+        ejecutar(control, menu::Accion::Volumen(volumen));
+    }
+}
+
+fn zona_es_selector(zona: Option<usize>) -> bool {
+    JUICE.with_borrow(|j| {
+        let (Some(juice), Some(zona)) = (j.as_ref(), zona) else {
+            return false;
+        };
+        matches!(juice.modelo.borrow().zona(zona), Some(Zona::Selector(_)))
+    })
+}
+
+/// Lee el audio; un fallo se registra y deja el Selector sin dato.
+fn leer_audio(audio: &mut Audio) -> Option<InstantaneaAudio> {
+    audio
+        .leer()
+        .inspect_err(|e| registrar(format!("audio: no se pudo leer: {e}")))
+        .ok()
+}
+
+/// Windows ha avisado de un cambio en el audio (de la clase `clase`): se vuelve a leer y,
+/// si algo ha cambiado, se repintan el Selector y el desplegable abierto.
+fn al_cambiar_el_audio(clase: usize) {
+    let cambio = JUICE.with_borrow_mut(|j| {
+        let juice = j.as_mut()?;
+        let audio = juice.audio.as_mut()?;
+        audio.atendido(clase);
+        let nueva = match (&juice.instantanea_audio, clase) {
+            (Some(vieja), AVISO_VOLUMEN) => {
+                let (volumen, silenciado) = audio.leer_volumen()?;
+                InstantaneaAudio {
+                    volumen,
+                    silenciado,
+                    ..vieja.clone()
+                }
+            }
+            _ => leer_audio(audio)?,
+        };
+        if juice.instantanea_audio.as_ref() == Some(&nueva) {
+            return None;
+        }
+        let actual_antes = juice.instantanea_audio.as_ref().map(|i| i.actual.clone());
+        if actual_antes != Some(nueva.actual.clone()) {
+            let nombre = nueva
+                .salida_actual()
+                .map_or("ninguna", |s| s.nombre.as_str());
+            registrar(format!("audio: Salida actual {nombre}"));
+        }
+        juice.instantanea_audio = Some(nueva.clone());
+        Some(nueva)
+    });
+    if let Some(nueva) = cambio {
+        redibujar();
+        emergente::actualizar_desplegable(desplegable(&nueva));
     }
 }
 
@@ -548,7 +669,8 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
                 Err(e) => registrar(format!("inicio con Windows: no se pudo cambiar: {e}")),
             }
         }
-        menu::Accion::Fijar(_)
+        menu::Accion::AlternarSelector
+        | menu::Accion::Fijar(_)
         | menu::Accion::NoFijar(_)
         | menu::Accion::Ocultar(_)
         | menu::Accion::Mostrar(_) => {
@@ -569,6 +691,46 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
                 redibujar();
             }
         }
+        menu::Accion::Volumen(volumen) => {
+            let hecho = JUICE.with_borrow_mut(|j| {
+                let juice = j.as_mut()?;
+                if let Err(e) = juice.audio.as_ref()?.fijar_volumen(volumen) {
+                    registrar(format!("audio: no se pudo cambiar el Volumen: {e}"));
+                    return None;
+                }
+                // Al momento, sin esperar al aviso de Windows: la rueda acumula bien.
+                juice.instantanea_audio.as_mut()?.volumen = volumen;
+                Some(())
+            });
+            if hecho.is_some() {
+                redibujar();
+            }
+        }
+        menu::Accion::AlternarSilencio => {
+            let hecho = JUICE.with_borrow_mut(|j| {
+                let juice = j.as_mut()?;
+                let instantanea = juice.instantanea_audio.as_mut()?;
+                let silenciado = !instantanea.silenciado;
+                if let Err(e) = juice.audio.as_ref()?.fijar_silencio(silenciado) {
+                    registrar(format!("audio: no se pudo cambiar el silencio: {e}"));
+                    return None;
+                }
+                instantanea.silenciado = silenciado;
+                Some(desplegable(instantanea))
+            });
+            if let Some(modelo) = hecho {
+                redibujar();
+                emergente::actualizar_desplegable(modelo);
+            }
+        }
+        menu::Accion::ElegirSalida(id) => JUICE.with_borrow(|j| {
+            // Windows avisa del cambio y entonces se repinta.
+            if let Some(audio) = j.as_ref().and_then(|j| j.audio.as_ref())
+                && let Err(e) = audio.cambiar_salida(&id)
+            {
+                registrar(format!("audio: no se pudo cambiar la Salida: {e}"));
+            }
+        }),
         menu::Accion::Refrescar => JUICE.with_borrow(|j| {
             if let Some(lector) = j.as_ref().and_then(|j| j.lector.as_ref()) {
                 lector.refrescar();
@@ -615,9 +777,22 @@ unsafe extern "system" fn procedimiento_control(
 ) -> LRESULT {
     unsafe {
         match msg {
-            WM_JUICE_MENU => {
+            WM_JUICE_MENU | WM_JUICE_CLIC_IZQUIERDO => {
                 let anterior = HWND(wparam.0 as *mut _);
-                al_hacer_clic(hwnd, anterior, zona_de(lparam));
+                let izquierdo = msg == WM_JUICE_CLIC_IZQUIERDO;
+                al_hacer_clic(hwnd, anterior, zona_de(lparam), izquierdo);
+                LRESULT(0)
+            }
+            WM_JUICE_CENTRAL => {
+                al_hacer_clic_central(hwnd, zona_de(lparam));
+                LRESULT(0)
+            }
+            WM_JUICE_RUEDA => {
+                al_girar_la_rueda(hwnd, zona_de(lparam), wparam.0 as isize as i32);
+                LRESULT(0)
+            }
+            WM_JUICE_AUDIO => {
+                al_cambiar_el_audio(wparam.0);
                 LRESULT(0)
             }
             WM_JUICE_RATON => {
@@ -686,6 +861,7 @@ unsafe extern "system" fn procedimiento_control(
                 // Quitar el Widget de la barra antes de terminar.
                 registrar("juice sale");
                 emergente::cerrar_menu(false);
+                emergente::cerrar_desplegable(false);
                 let juice = JUICE.with_borrow_mut(Option::take);
                 if let Some(juice) = &juice {
                     guardar_preferencias(juice);

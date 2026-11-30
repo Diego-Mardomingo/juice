@@ -1,10 +1,10 @@
 //! Costura 1 — Núcleo: lecturas → modelo del Widget.
 
-use juice::nucleo::{Indicador, Lectura, ModeloWidget, TipoDispositivo, Tramo};
+use juice::nucleo::{Indicador, Lectura, ModeloIndicadores, TipoDispositivo, Tramo};
 use juice::preferencias::Preferencias;
 
 /// Compone sin preferencias (nada Oculto ni Fijado).
-fn componer(lecturas: &[Lectura]) -> ModeloWidget {
+fn componer(lecturas: &[Lectura]) -> ModeloIndicadores {
     juice::nucleo::componer(lecturas, &Preferencias::default(), 0)
 }
 
@@ -20,7 +20,7 @@ fn cascos(nombre: &str, nivel: u8, conectado: bool) -> Lectura {
 
 #[test]
 fn sin_lecturas_el_widget_muestra_la_jarra() {
-    assert_eq!(componer(&[]), ModeloWidget::Jarra);
+    assert_eq!(componer(&[]), ModeloIndicadores::Jarra);
 }
 
 #[test]
@@ -28,7 +28,7 @@ fn un_dispositivo_conectado_aparece_como_indicador() {
     let modelo = componer(&[cascos("1MORE SonoFlow", 80, true)]);
     assert_eq!(
         modelo,
-        ModeloWidget::Indicadores(vec![Indicador {
+        ModeloIndicadores::Indicadores(vec![Indicador {
             id: "bt:1MORE SonoFlow".into(),
             nombre: "1MORE SonoFlow".into(),
             tipo: TipoDispositivo::Cascos,
@@ -59,17 +59,18 @@ fn el_tramo_de_cada_indicador_sigue_la_tabla_de_la_ficha_de_diseno() {
         (0, Tramo::Rojo),
     ];
     for (nivel, esperado) in casos {
-        let ModeloWidget::Indicadores(indicadores) = componer(&[cascos("A", nivel, true)]) else {
+        let ModeloIndicadores::Indicadores(indicadores) = componer(&[cascos("A", nivel, true)])
+        else {
             panic!("sin Indicadores para {nivel}");
         };
         assert_eq!(indicadores[0].tramo, esperado, "Nivel {nivel}");
     }
 }
 
-fn ids(modelo: &ModeloWidget) -> Vec<&str> {
+fn ids(modelo: &ModeloIndicadores) -> Vec<&str> {
     match modelo {
-        ModeloWidget::Jarra => vec![],
-        ModeloWidget::Indicadores(indicadores) => {
+        ModeloIndicadores::Jarra => vec![],
+        ModeloIndicadores::Indicadores(indicadores) => {
             indicadores.iter().map(|i| i.id.as_str()).collect()
         }
     }
@@ -84,7 +85,7 @@ fn un_dispositivo_desconectado_desaparece_del_widget() {
 #[test]
 fn si_todos_estan_desconectados_vuelve_la_jarra() {
     let modelo = componer(&[cascos("Pixel Buds", 76, false), cascos("1MORE", 80, false)]);
-    assert_eq!(modelo, ModeloWidget::Jarra);
+    assert_eq!(modelo, ModeloIndicadores::Jarra);
 }
 
 #[test]
@@ -100,7 +101,7 @@ fn los_indicadores_bluetooth_se_ordenan_por_nombre() {
 
 #[test]
 fn un_nivel_por_encima_de_100_se_muestra_como_100() {
-    let ModeloWidget::Indicadores(indicadores) = componer(&[cascos("A", 255, true)]) else {
+    let ModeloIndicadores::Indicadores(indicadores) = componer(&[cascos("A", 255, true)]) else {
         panic!("sin Indicadores");
     };
     assert_eq!(

@@ -2,7 +2,8 @@
 
 use juice::menu::{Accion, Elemento, IconoMenu, Menu, menu_de_indicador};
 use juice::nucleo::{
-    Indicador, Lectura, ModeloWidget, TipoDispositivo, aplicar, componer, hace, recordar_lecturas,
+    Indicador, Lectura, ModeloIndicadores, TipoDispositivo, aplicar, componer, hace,
+    recordar_lecturas,
 };
 use juice::preferencias::Preferencias;
 
@@ -19,14 +20,14 @@ fn cascos(id: &str, nombre: &str, nivel: u8, conectado: bool) -> Lectura {
     }
 }
 
-fn indicadores(modelo: &ModeloWidget) -> Vec<Indicador> {
+fn indicadores(modelo: &ModeloIndicadores) -> Vec<Indicador> {
     match modelo {
-        ModeloWidget::Jarra => vec![],
-        ModeloWidget::Indicadores(i) => i.clone(),
+        ModeloIndicadores::Jarra => vec![],
+        ModeloIndicadores::Indicadores(i) => i.clone(),
     }
 }
 
-fn ids(modelo: &ModeloWidget) -> Vec<String> {
+fn ids(modelo: &ModeloIndicadores) -> Vec<String> {
     indicadores(modelo).into_iter().map(|i| i.id).collect()
 }
 
@@ -97,7 +98,7 @@ fn un_desconectado_no_fijado_desaparece_aunque_se_recuerde_su_nivel() {
         AHORA - 60,
     );
     let modelo = componer(&[cascos("bt:1", "A", 0, false)], &preferencias, AHORA);
-    assert_eq!(modelo, ModeloWidget::Jarra);
+    assert_eq!(modelo, ModeloIndicadores::Jarra);
 }
 
 #[test]
@@ -105,7 +106,10 @@ fn un_fijado_que_nunca_se_ha_leido_no_aparece() {
     let mut preferencias = Preferencias::default();
     // Se fija sin que haya ninguna lectura suya conectada.
     aplicar(&mut preferencias, &Accion::Fijar("bt:1".into()), &[]);
-    assert_eq!(componer(&[], &preferencias, AHORA), ModeloWidget::Jarra);
+    assert_eq!(
+        componer(&[], &preferencias, AHORA),
+        ModeloIndicadores::Jarra
+    );
 }
 
 #[test]
@@ -146,7 +150,10 @@ fn los_cascos_jbl_fijados_desconectados_siguen_entre_el_raton_vxe_y_los_bluetoot
 fn un_fijado_desconectado_cuenta_como_indicador_y_no_hay_jarra() {
     let lecturas = [cascos("bt:1", "A", 50, true)];
     let preferencias = fijando(&lecturas, "bt:1", AHORA);
-    assert_ne!(componer(&[], &preferencias, AHORA), ModeloWidget::Jarra);
+    assert_ne!(
+        componer(&[], &preferencias, AHORA),
+        ModeloIndicadores::Jarra
+    );
 }
 
 #[test]
@@ -158,7 +165,10 @@ fn un_fijado_oculto_no_aparece() {
         &Accion::Ocultar("bt:1".into()),
         &lecturas,
     );
-    assert_eq!(componer(&[], &preferencias, AHORA), ModeloWidget::Jarra);
+    assert_eq!(
+        componer(&[], &preferencias, AHORA),
+        ModeloIndicadores::Jarra
+    );
 }
 
 #[test]
@@ -170,7 +180,10 @@ fn dejar_de_fijar_vuelve_al_comportamiento_normal() {
         &Accion::NoFijar("bt:1".into()),
         &lecturas
     ));
-    assert_eq!(componer(&[], &preferencias, AHORA), ModeloWidget::Jarra);
+    assert_eq!(
+        componer(&[], &preferencias, AHORA),
+        ModeloIndicadores::Jarra
+    );
 }
 
 #[test]
