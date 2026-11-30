@@ -1,0 +1,337 @@
+//! Costura 3 — Dibujo a imagen de la ficha, el menú y el Indicador resaltado
+//! (variante A "Ficha" de la ficha de diseño).
+//!
+//! Instantáneas en `tests/referencias/`; para regenerarlas a propósito:
+//! `JUICE_REGENERAR=1 cargo test --test emergentes` (y revisarlas contra la ficha de diseño).
+
+mod comun;
+
+use comun::comprobar_instantanea;
+use juice::dibujo::{Ficha, Imagen, Pintor, Tema};
+use juice::menu::{Accion, Cabecera, Elemento, IconoMenu, Menu, Opcion, menu_general};
+use juice::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
+
+const TEMAS: [(Tema, &str); 2] = [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")];
+const ESCALAS: [(f32, &str); 3] = [(1.0, "100"), (1.25, "125"), (1.5, "150")];
+
+fn pintor() -> Pintor {
+    Pintor::nuevo().expect("crear el Pintor")
+}
+
+fn sonoflow() -> Indicador {
+    Indicador {
+        id: "bt:prueba".into(),
+        nombre: "1MORE SonoFlow".into(),
+        tipo: TipoDispositivo::Cascos,
+        nivel: 80,
+        tramo: Tramo::Esmeralda,
+        texto: "1MORE SonoFlow · 80 %".into(),
+    }
+}
+
+/// Píxel (r, g, b, a) sin premultiplicar.
+fn pixel(img: &Imagen, x: i32, y: i32) -> (u8, u8, u8, u8) {
+    let i = ((y as u32 * img.ancho + x as u32) * 4) as usize;
+    let p = &img.pixeles[i..i + 4];
+    let a = p[3] as u32;
+    let c = |v: u8| {
+        (v as u32 * 255 + a / 2)
+            .checked_div(a)
+            .map_or(0, |v| v.min(255) as u8)
+    };
+    (c(p[2]), c(p[1]), c(p[0]), p[3])
+}
+
+fn colores_opacos(img: &Imagen) -> Vec<(u8, u8, u8)> {
+    img.pixeles
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| p[3] == 255)
+        .map(|p| (p[2], p[1], p[0]))
+        .collect()
+}
+
+/// Colores de la superficie común de DESIGN.md.
+fn superficie(tema: Tema) -> (u8, u8, u8) {
+    match tema {
+        Tema::Oscuro => (0x2B, 0x2B, 0x2B),
+        Tema::Claro => (0xFF, 0xFF, 0xFF),
+    }
+}
+
+// ---------- Ficha ----------
+
+#[test]
+fn la_ficha_se_pinta_sobre_la_superficie_del_tema_con_la_pila_de_su_tramo() {
+    let indicador = sonoflow();
+    for (tema, _) in TEMAS {
+        let ficha = pintor()
+            .dibujar_ficha(&Ficha::Indicador(&indicador), tema, 1.0)
+            .unwrap();
+        let c = ficha.caja;
+        let centro = pixel(&ficha.imagen, c.x + c.ancho / 2, c.y + 2);
+        let s = superficie(tema);
+        assert_eq!(
+            (centro.0, centro.1, centro.2, centro.3),
+            (s.0, s.1, s.2, 255),
+            "{tema:?}"
+        );
+        assert!(
+            colores_opacos(&ficha.imagen).contains(&(0x10, 0xB9, 0x81)),
+            "sin la Pila esmeralda en {tema:?}"
+        );
+    }
+}
+
+#[test]
+fn la_ficha_deja_sitio_a_su_sombra_que_cae_hacia_abajo() {
+    let indicador = sonoflow();
+    let ficha = pintor()
+        .dibujar_ficha(&Ficha::Indicador(&indicador), Tema::Oscuro, 1.0)
+        .unwrap();
+    let (img, c) = (&ficha.imagen, ficha.caja);
+    assert!(c.x > 0 && c.y > 0);
+    let abajo = img.alto as i32 - (c.y + c.alto);
+    assert!(
+        abajo > c.y,
+        "más margen abajo ({abajo}) que arriba ({})",
+        c.y
+    );
+    // Bajo la ficha hay sombra negra semitransparente; en las esquinas, nada.
+    let sombra = pixel(img, c.x + c.ancho / 2, c.y + c.alto + 4);
+    assert!(
+        sombra.3 > 0 && sombra.3 < 255,
+        "alfa de la sombra {}",
+        sombra.3
+    );
+    assert_eq!((sombra.0, sombra.1, sombra.2), (0, 0, 0));
+    assert_eq!(pixel(img, 0, 0).3, 0);
+}
+
+#[test]
+fn la_ficha_de_un_nombre_largo_es_mas_ancha() {
+    let corto = sonoflow();
+    let mut largo = sonoflow();
+    largo.nombre = "Auriculares inalámbricos con nombre largo".into();
+    let p = pintor();
+    let a = p
+        .dibujar_ficha(&Ficha::Indicador(&corto), Tema::Oscuro, 1.0)
+        .unwrap();
+    let b = p
+        .dibujar_ficha(&Ficha::Indicador(&largo), Tema::Oscuro, 1.0)
+        .unwrap();
+    assert!(b.caja.ancho > a.caja.ancho);
+}
+
+#[test]
+fn instantaneas_de_la_ficha() {
+    let indicador = sonoflow();
+    for (tema, nombre_tema) in TEMAS {
+        for (escala, nombre_escala) in ESCALAS {
+            let p = pintor();
+            let img = p
+                .dibujar_ficha(&Ficha::Indicador(&indicador), tema, escala)
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(&format!("ficha-{nombre_tema}-{nombre_escala}"), &img);
+            let img = p.dibujar_ficha(&Ficha::Jarra, tema, escala).unwrap().imagen;
+            comprobar_instantanea(&format!("ficha-jarra-{nombre_tema}-{nombre_escala}"), &img);
+        }
+    }
+}
+
+// ---------- Menú ----------
+
+/// Menú de Indicador completo, como el del mockup: cabecera, dos opciones, el menú
+/// general con submenú y marca.
+fn menu_completo() -> Menu {
+    let opcion = |texto: &str, icono, accion: Option<Accion>| Opcion {
+        texto: texto.into(),
+        icono,
+        accion,
+        marcada: false,
+        habilitada: true,
+        submenu: None,
+    };
+    let submenu = Menu {
+        cabecera: None,
+        elementos: vec![Elemento::Opcion(opcion(
+            "Pixel Buds A-Series",
+            IconoMenu::Dispositivo(TipoDispositivo::Cascos),
+            Some(Accion::Refrescar),
+        ))],
+    };
+    Menu {
+        cabecera: Some(Cabecera {
+            tipo: TipoDispositivo::Cascos,
+            nombre: "1MORE SonoFlow".into(),
+            nivel: 80,
+            tramo: Tramo::Esmeralda,
+        }),
+        elementos: vec![
+            Elemento::Opcion(opcion("Fijar", IconoMenu::Fijar, Some(Accion::Refrescar))),
+            Elemento::Opcion(opcion(
+                "Ocultar",
+                IconoMenu::Ocultar,
+                Some(Accion::Refrescar),
+            )),
+            Elemento::Separador,
+            Elemento::Opcion(opcion(
+                "Refrescar ahora",
+                IconoMenu::Refrescar,
+                Some(Accion::Refrescar),
+            )),
+            Elemento::Opcion(Opcion {
+                submenu: Some(submenu),
+                ..opcion("Dispositivos ocultos", IconoMenu::Ojo, None)
+            }),
+            Elemento::Opcion(Opcion {
+                marcada: true,
+                ..opcion(
+                    "Iniciar con Windows",
+                    IconoMenu::Ninguno,
+                    Some(Accion::Refrescar),
+                )
+            }),
+            Elemento::Opcion(Opcion {
+                habilitada: false,
+                ..opcion("Deshabilitada", IconoMenu::Ninguno, Some(Accion::Refrescar))
+            }),
+            Elemento::Separador,
+            Elemento::Opcion(opcion("Salir", IconoMenu::Salir, Some(Accion::Salir))),
+        ],
+    }
+}
+
+#[test]
+fn cada_opcion_del_menu_mide_32_de_alto_y_el_puntero_la_encuentra() {
+    let menu = menu_completo();
+    for (escala, _) in ESCALAS {
+        let d = pintor()
+            .dibujar_menu(&menu, None, Tema::Oscuro, escala)
+            .unwrap();
+        let x = d.caja.x + d.caja.ancho / 2;
+        for (i, elemento) in menu.elementos.iter().enumerate() {
+            match (elemento, &d.filas[i]) {
+                (Elemento::Opcion(_), Some(fila)) => {
+                    let alto = fila.end - fila.start;
+                    assert!(
+                        (alto as f32 - 32.0 * escala).abs() <= 1.0,
+                        "escala {escala}: fila {i} de {alto} px"
+                    );
+                    assert_eq!(d.opcion_en(x, (fila.start + fila.end) / 2), Some(i));
+                }
+                (Elemento::Separador, None) => {}
+                (_, fila) => panic!("escala {escala}: elemento {i} con fila {fila:?}"),
+            }
+        }
+        // Fuera de la superficie, o sobre la cabecera, no hay opción.
+        assert_eq!(d.opcion_en(x, d.caja.y + 2), None);
+        assert_eq!(d.opcion_en(0, 0), None);
+    }
+}
+
+#[test]
+fn la_opcion_resaltada_tiene_el_fondo_de_hover_del_tema() {
+    let menu = menu_general();
+    // Hover de DESIGN.md sobre la superficie: blanco al 7 % sobre #2B2B2B, negro al 5 %
+    // sobre blanco.
+    for (tema, esperado) in [(Tema::Oscuro, 0x3B), (Tema::Claro, 0xF2)] {
+        let d = pintor().dibujar_menu(&menu, Some(0), tema, 1.0).unwrap();
+        let fila = d.filas[0].clone().unwrap();
+        let p = pixel(&d.imagen, d.caja.x + 8, (fila.start + fila.end) / 2);
+        for canal in [p.0, p.1, p.2] {
+            assert!(canal.abs_diff(esperado) <= 1, "{tema:?}: {p:?}");
+        }
+        let sin = pintor().dibujar_menu(&menu, None, tema, 1.0).unwrap();
+        let q = pixel(&sin.imagen, d.caja.x + 8, (fila.start + fila.end) / 2);
+        let s = superficie(tema);
+        assert_eq!((q.0, q.1, q.2), s, "{tema:?} sin resaltar");
+    }
+}
+
+#[test]
+fn instantaneas_del_menu() {
+    let menu = menu_completo();
+    for (tema, nombre_tema) in TEMAS {
+        for (escala, nombre_escala) in ESCALAS {
+            let img = pintor()
+                .dibujar_menu(&menu, Some(0), tema, escala)
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(&format!("menu-{nombre_tema}-{nombre_escala}"), &img);
+        }
+    }
+}
+
+// ---------- Indicador resaltado en la barra ----------
+
+#[test]
+fn el_indicador_bajo_el_raton_tiene_un_fondo_suave() {
+    let mut otro = sonoflow();
+    otro.nivel = 30;
+    otro.tramo = Tramo::Naranja;
+    let modelo = ModeloWidget::Indicadores(vec![sonoflow(), otro]);
+    let p = pintor();
+    for (tema, alfa) in [(Tema::Oscuro, 0.08), (Tema::Claro, 0.06)] {
+        let d = p.dibujar_widget(&modelo, tema, 1.0, 48, Some(1)).unwrap();
+        // Cuántas columnas de cada zona tienen el fondo suave en la fila 6 (por encima de
+        // los iconos y por debajo del borde del resalte).
+        let con_fondo = |zona: usize| {
+            d.zonas[zona]
+                .clone()
+                .filter(|&x| {
+                    let a = pixel(&d.imagen, x as i32, 6).3;
+                    a.abs_diff((alfa * 255.0_f32).round() as u8) <= 1
+                })
+                .count()
+        };
+        assert_eq!(con_fondo(0), 0, "{tema:?}");
+        assert!(con_fondo(1) > 40, "{tema:?}: {}", con_fondo(1));
+
+        let sin = p.dibujar_widget(&modelo, tema, 1.0, 48, None).unwrap();
+        assert!(sin.imagen.pixeles != d.imagen.pixeles);
+    }
+}
+
+#[test]
+fn instantaneas_del_indicador_resaltado() {
+    let modelo = ModeloWidget::Indicadores(vec![sonoflow()]);
+    for (tema, nombre_tema) in TEMAS {
+        for (escala, nombre_escala) in ESCALAS {
+            let alto = (48.0 * escala).round() as u32;
+            let img = pintor()
+                .dibujar_widget(&modelo, tema, escala, alto, Some(0))
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(&format!("resaltado-{nombre_tema}-{nombre_escala}"), &img);
+        }
+    }
+}
+
+#[test]
+fn la_sombra_se_apaga_antes_del_borde_de_la_imagen() {
+    // Si se cortara, sobre un fondo claro se vería un rectángulo gris alrededor del menú.
+    for (escala, _) in ESCALAS {
+        let img = pintor()
+            .dibujar_menu(&menu_general(), None, Tema::Oscuro, escala)
+            .unwrap()
+            .imagen;
+        let (u, v) = (img.ancho as i32 - 1, img.alto as i32 - 1);
+        let mut borde = Vec::new();
+        for x in 0..=u {
+            borde.push(pixel(&img, x, 0).3);
+            borde.push(pixel(&img, x, v).3);
+        }
+        for y in 0..=v {
+            borde.push(pixel(&img, 0, y).3);
+            borde.push(pixel(&img, u, y).3);
+        }
+        assert!(
+            borde.iter().all(|&a| a <= 1),
+            "escala {escala}: alfa máximo en el borde {:?}",
+            borde.iter().max()
+        );
+    }
+}

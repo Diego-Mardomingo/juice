@@ -1,0 +1,756 @@
+//! Ventanas emergentes de juice: la ficha (al pasar el ratón) y los menús, con el estilo
+//! propio de la variante A "Ficha". Son ventanas en capas (alfa por píxel) encima de la
+//! barra, dibujadas por el Pintor.
+//!
+//! - La ficha no se activa ni recibe el ratón: solo se enseña y se esconde.
+//! - El menú se activa para recibir el teclado (flechas, Intro, Esc) y se cierra al elegir,
+//!   al hacer clic fuera (pierde la activación) o con Esc. Al elegir avisa a su dueño con
+//!   [`WM_JUICE_ACCION`] (la acción se recoge con [`tomar_accion`]); al cerrarse, con
+//!   [`WM_JUICE_MENU_CERRADO`].
+
+use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION,
+    CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetMonitorInfoW,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint, SelectObject,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT,
+    VK_SPACE, VK_UP,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, IsWindow, LoadCursorW,
+    MA_NOACTIVATE, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windows::core::{Error, PCWSTR, Result, w};
+
+use crate::dibujo::{Caja, Ficha, Imagen, MenuDibujado, Pintor, Tema};
+use crate::menu::{Accion, Direccion, Elemento, Menu};
+
+/// El menú ha elegido una acción: el dueño la recoge con [`tomar_accion`].
+pub const WM_JUICE_ACCION: u32 = WM_APP + 5;
+/// El menú se ha cerrado (con o sin elegir nada).
+pub const WM_JUICE_MENU_CERRADO: u32 = WM_APP + 6;
+
+/// Separación entre una ventana emergente y el borde superior de la barra, en DIP.
+const SEPARACION_BARRA: f32 = 8.0;
+/// Separación entre el menú y su submenú, en DIP.
+const SEPARACION_SUBMENU: f32 = 2.0;
+
+const CLASE_FICHA: PCWSTR = w!("juice.ficha");
+const CLASE_MENU: PCWSTR = w!("juice.menu");
+
+/// Dónde colocar una ventana emergente: encima de la barra de tareas (`barra`, en
+/// coordenadas de pantalla) y centrada sobre la columna `centro_x`.
+#[derive(Debug, Clone, Copy)]
+pub struct Ancla {
+    pub centro_x: i32,
+    pub barra: RECT,
+    pub tema: Tema,
+    pub escala: f32,
+}
+
+/// Esquina de la imagen para que la superficie `caja` quede encima de la barra, centrada
+/// sobre el ancla y sin salirse de los lados de la barra.
+fn colocar_encima(ancla: &Ancla, caja: Caja) -> POINT {
+    let RECT {
+        left, right, top, ..
+    } = ancla.barra;
+    let separacion = (SEPARACION_BARRA * ancla.escala).round() as i32;
+    let x = (ancla.centro_x - caja.ancho / 2).clamp(left, (right - caja.ancho).max(left));
+    let y = top - separacion - caja.alto;
+    POINT {
+        x: x - caja.x,
+        y: y - caja.y,
+    }
+}
+
+// ---------- Capa: ventana emergente en capas ----------
+
+/// Ventana emergente en capas, propiedad de `dueno`, siempre encima. Se destruye al soltarla.
+struct Capa {
+    hwnd: HWND,
+}
+
+impl Capa {
+    fn crear(dueno: HWND, clase: PCWSTR, estilo: WINDOW_EX_STYLE) -> Result<Self> {
+        unsafe {
+            let instancia = GetModuleHandleW(None)?;
+            let registro = WNDCLASSEXW {
+                cbSize: size_of::<WNDCLASSEXW>() as u32,
+                lpfnWndProc: Some(procedimiento),
+                hInstance: instancia.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: clase,
+                ..Default::default()
+            };
+            // Falla si ya está registrada: no importa.
+            RegisterClassExW(&registro);
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | estilo,
+                clase,
+                w!("juice"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                Some(dueno),
+                None,
+                Some(instancia.into()),
+                None,
+            )?;
+            Ok(Self { hwnd })
+        }
+    }
+
+    /// Pone la imagen con su esquina en `donde` (pantalla) y la enseña sin activarla.
+    fn presentar(&self, imagen: &Imagen, donde: POINT) -> Result<()> {
+        unsafe {
+            pintar_capa(self.hwnd, imagen, Some(donde), false)?;
+            let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+            // Por encima de la barra, que también es "siempre encima".
+            let _ = SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+        Ok(())
+    }
+
+    fn ocultar(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+    }
+}
+
+impl Drop for Capa {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// Copia la imagen (BGRA premultiplicado) a un DIB y la presenta en la ventana en capas
+/// `hwnd` con alfa por píxel, en `donde` (pantalla) si se indica.
+///
+/// Los píxeles con alfa 0 dejan pasar el ratón a lo que haya debajo. Con `todo_recibe_raton`
+/// se les da alfa 1 (negro al 0,4 %, invisible) para que todo el rectángulo reciba el ratón.
+///
+/// # Safety
+/// `hwnd` tiene que ser una ventana en capas (`WS_EX_LAYERED`).
+pub(crate) unsafe fn pintar_capa(
+    hwnd: HWND,
+    imagen: &Imagen,
+    donde: Option<POINT>,
+    todo_recibe_raton: bool,
+) -> Result<()> {
+    unsafe {
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: imagen.ancho as i32,
+                biHeight: -(imagen.alto as i32), // de arriba abajo
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(None);
+        if dc.is_invalid() {
+            return Err(Error::from_thread());
+        }
+        let mut bits = std::ptr::null_mut();
+        let resultado = (|| {
+            let dib = CreateDIBSection(Some(dc), &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
+            let destino = std::slice::from_raw_parts_mut(bits.cast::<u8>(), imagen.pixeles.len());
+            destino.copy_from_slice(&imagen.pixeles);
+            if todo_recibe_raton {
+                for pixel in destino.as_chunks_mut::<4>().0 {
+                    if pixel[3] == 0 {
+                        *pixel = [0, 0, 0, 1];
+                    }
+                }
+            }
+            let anterior = SelectObject(dc, dib.into());
+            let mezcla = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: 255,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let tamano = SIZE {
+                cx: imagen.ancho as i32,
+                cy: imagen.alto as i32,
+            };
+            let r = UpdateLayeredWindow(
+                hwnd,
+                None,
+                donde.as_ref().map(|p| p as *const POINT),
+                Some(&tamano),
+                Some(dc),
+                Some(&POINT::default()),
+                Default::default(),
+                Some(&mezcla),
+                ULW_ALPHA,
+            );
+            SelectObject(dc, anterior);
+            let _ = DeleteObject(dib.into());
+            r
+        })();
+        let _ = DeleteDC(dc);
+        resultado
+    }
+}
+
+// ---------- Ficha ----------
+
+/// La ficha que aparece al pasar el ratón por el Widget. No recibe el ratón.
+pub struct VentanaFicha {
+    capa: Capa,
+}
+
+impl VentanaFicha {
+    pub fn crear(dueno: HWND) -> Result<Self> {
+        let capa = Capa::crear(dueno, CLASE_FICHA, WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)?;
+        Ok(Self { capa })
+    }
+
+    /// Dibuja `ficha` y la enseña encima de la barra, centrada sobre el ancla.
+    pub fn mostrar(&self, pintor: &Pintor, ficha: &Ficha, ancla: &Ancla) -> Result<()> {
+        let dibujo = pintor.dibujar_ficha(ficha, ancla.tema, ancla.escala)?;
+        self.capa
+            .presentar(&dibujo.imagen, colocar_encima(ancla, dibujo.caja))
+    }
+
+    pub fn ocultar(&self) {
+        self.capa.ocultar();
+    }
+}
+
+// ---------- Menú ----------
+
+/// Un menú a la vista (el principal o el submenú).
+struct Nivel {
+    capa: Capa,
+    menu: Menu,
+    dibujado: MenuDibujado,
+    /// Esquina de la imagen en pantalla.
+    origen: POINT,
+    resaltada: Option<usize>,
+    /// Se está siguiendo la salida del ratón (`TrackMouseEvent`).
+    siguiendo_raton: bool,
+}
+
+impl Nivel {
+    fn caja_en_pantalla(&self) -> RECT {
+        let c = self.dibujado.caja;
+        RECT {
+            left: self.origen.x + c.x,
+            top: self.origen.y + c.y,
+            right: self.origen.x + c.x + c.ancho,
+            bottom: self.origen.y + c.y + c.alto,
+        }
+    }
+}
+
+struct EstadoMenu {
+    dueno: HWND,
+    pintor: Pintor,
+    tema: Tema,
+    escala: f32,
+    /// Monitor en el que se abre el menú (área de trabajo), para colocar el submenú.
+    trabajo: RECT,
+    principal: Nivel,
+    /// Submenú abierto y la opción del principal que lo abre.
+    submenu: Option<(usize, Nivel)>,
+    /// El teclado mueve el submenú en vez del principal.
+    teclado_en_submenu: bool,
+    /// Ventana en primer plano antes de abrir el menú, para devolverle el foco.
+    anterior: HWND,
+}
+
+thread_local! {
+    static MENU: RefCell<Option<EstadoMenu>> = const { RefCell::new(None) };
+    static ACCION: RefCell<Option<Accion>> = const { RefCell::new(None) };
+    /// Cuándo se cerró el último menú porque el usuario hizo clic fuera.
+    static CERRADO_POR_CLIC_FUERA: Cell<Option<Instant>> = const { Cell::new(None) };
+}
+
+/// Abre `menu` encima de la barra, centrado sobre el ancla, y le da el teclado. Si ya había
+/// uno abierto, lo cierra antes. `anterior` es la ventana a la que devolver el foco al
+/// cerrarlo con Esc o al elegir.
+pub fn abrir_menu(
+    dueno: HWND,
+    pintor: &Pintor,
+    menu: Menu,
+    ancla: &Ancla,
+    anterior: HWND,
+) -> Result<()> {
+    cerrar_menu(false);
+    let dibujado = pintor.dibujar_menu(&menu, None, ancla.tema, ancla.escala)?;
+    let origen = colocar_encima(ancla, dibujado.caja);
+    let capa = Capa::crear(dueno, CLASE_MENU, WINDOW_EX_STYLE(0))?;
+    let hwnd = capa.hwnd;
+    let estado = EstadoMenu {
+        dueno,
+        pintor: pintor.clone(),
+        tema: ancla.tema,
+        escala: ancla.escala,
+        trabajo: area_de_trabajo(POINT {
+            x: ancla.centro_x,
+            y: ancla.barra.top,
+        }),
+        principal: Nivel {
+            capa,
+            menu,
+            dibujado,
+            origen,
+            resaltada: None,
+            siguiendo_raton: false,
+        },
+        submenu: None,
+        teclado_en_submenu: false,
+        anterior,
+    };
+    // La imagen se presenta antes de guardar el estado (los mensajes que envía Windows al
+    // enseñarla no deben encontrar el estado prestado) y se activa después.
+    estado
+        .principal
+        .capa
+        .presentar(&estado.principal.dibujado.imagen, origen)?;
+    MENU.set(Some(estado));
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+    }
+    Ok(())
+}
+
+/// Hay un menú abierto.
+pub fn menu_abierto() -> bool {
+    MENU.with_borrow(Option::is_some)
+}
+
+/// El último menú se cerró por un clic fuera hace muy poco: el clic que lo cerró era
+/// sobre el Widget y no debe volver a abrirlo.
+pub fn recien_cerrado_por_clic() -> bool {
+    CERRADO_POR_CLIC_FUERA
+        .get()
+        .is_some_and(|t| t.elapsed() < Duration::from_millis(400))
+}
+
+/// La acción elegida en el menú, una sola vez.
+pub fn tomar_accion() -> Option<Accion> {
+    ACCION.take()
+}
+
+/// Cierra el menú abierto (si lo hay). Con `devolver_foco`, el primer plano vuelve a la
+/// ventana que lo tenía antes de abrirlo.
+pub fn cerrar_menu(devolver_foco: bool) {
+    // El estado sale del préstamo antes de tocar ventanas: destruirlas envía mensajes.
+    let Some(estado) = MENU.take() else { return };
+    unsafe {
+        if devolver_foco
+            && !estado.anterior.is_invalid()
+            && IsWindow(Some(estado.anterior)).as_bool()
+        {
+            let _ = SetForegroundWindow(estado.anterior);
+        }
+        let _ = PostMessageW(
+            Some(estado.dueno),
+            WM_JUICE_MENU_CERRADO,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }
+    drop(estado);
+}
+
+fn elegir(accion: Accion) {
+    let dueno = MENU.with_borrow(|m| m.as_ref().map(|m| m.dueno));
+    ACCION.set(Some(accion));
+    cerrar_menu(true);
+    if let Some(dueno) = dueno {
+        unsafe {
+            let _ = PostMessageW(Some(dueno), WM_JUICE_ACCION, WPARAM(0), LPARAM(0));
+        }
+    }
+}
+
+/// Área de trabajo del monitor que contiene `punto`.
+fn area_de_trabajo(punto: POINT) -> RECT {
+    unsafe {
+        let monitor = MonitorFromPoint(punto, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let _ = GetMonitorInfoW(monitor, &mut info);
+        info.rcWork
+    }
+}
+
+/// Qué ha pasado en el menú, decidido con el estado prestado y aplicado después.
+enum Efecto {
+    Nada,
+    Elegir(Accion),
+    Cerrar { devolver_foco: bool },
+    AbrirSubmenu { opcion: usize, con_teclado: bool },
+    CerrarSubmenu,
+}
+
+impl EstadoMenu {
+    fn nivel_de(&mut self, hwnd: HWND) -> Option<(&mut Nivel, bool)> {
+        if self.principal.capa.hwnd == hwnd {
+            return Some((&mut self.principal, false));
+        }
+        match &mut self.submenu {
+            Some((_, nivel)) if nivel.capa.hwnd == hwnd => Some((nivel, true)),
+            _ => None,
+        }
+    }
+
+    /// Resalta la opción `opcion` de un nivel y lo vuelve a dibujar si ha cambiado.
+    fn resaltar(&mut self, en_submenu: bool, opcion: Option<usize>) {
+        let (pintor, tema, escala) = (&self.pintor, self.tema, self.escala);
+        let nivel = if en_submenu {
+            match &mut self.submenu {
+                Some((_, n)) => n,
+                None => return,
+            }
+        } else {
+            &mut self.principal
+        };
+        let opcion = opcion.filter(|&i| nivel.menu.opcion_elegible(i).is_some());
+        if nivel.resaltada == opcion {
+            return;
+        }
+        nivel.resaltada = opcion;
+        if let Ok(dibujado) = pintor.dibujar_menu(&nivel.menu, opcion, tema, escala) {
+            nivel.dibujado = dibujado;
+            unsafe {
+                let _ = pintar_capa(nivel.capa.hwnd, &nivel.dibujado.imagen, None, false);
+            }
+        }
+    }
+
+    /// Qué hace elegir la opción `i` de un nivel.
+    fn activar(&self, en_submenu: bool, i: usize, con_teclado: bool) -> Efecto {
+        let nivel = if en_submenu {
+            match &self.submenu {
+                Some((_, n)) => n,
+                None => return Efecto::Nada,
+            }
+        } else {
+            &self.principal
+        };
+        match nivel.menu.opcion_elegible(i) {
+            Some(o) if o.submenu.is_some() && !en_submenu => Efecto::AbrirSubmenu {
+                opcion: i,
+                con_teclado,
+            },
+            Some(o) => o.accion.clone().map_or(Efecto::Nada, Efecto::Elegir),
+            None => Efecto::Nada,
+        }
+    }
+
+    fn al_mover_raton(&mut self, hwnd: HWND, x: i32, y: i32) -> Efecto {
+        let Some((nivel, en_submenu)) = self.nivel_de(hwnd) else {
+            return Efecto::Nada;
+        };
+        if !nivel.siguiendo_raton {
+            nivel.siguiendo_raton = true;
+            seguir_salida_del_raton(hwnd);
+        }
+        let opcion = nivel.dibujado.opcion_en(x, y);
+        self.teclado_en_submenu = en_submenu;
+        self.resaltar(en_submenu, opcion);
+        if en_submenu {
+            return Efecto::Nada;
+        }
+        // En el principal: pasar por una opción con submenú lo abre; por otra, lo cierra.
+        let abre = opcion.filter(|&i| {
+            self.principal
+                .menu
+                .opcion_elegible(i)
+                .is_some_and(|o| o.submenu.is_some())
+        });
+        match (abre, &self.submenu) {
+            (Some(i), Some((abierto, _))) if *abierto == i => Efecto::Nada,
+            (Some(i), _) => Efecto::AbrirSubmenu {
+                opcion: i,
+                con_teclado: false,
+            },
+            (None, Some(_)) if opcion.is_some() => Efecto::CerrarSubmenu,
+            _ => Efecto::Nada,
+        }
+    }
+
+    fn al_salir_el_raton(&mut self, hwnd: HWND) {
+        let Some((nivel, en_submenu)) = self.nivel_de(hwnd) else {
+            return;
+        };
+        nivel.siguiendo_raton = false;
+        // Con un submenú abierto, su opción sigue resaltada en el principal.
+        if en_submenu || self.submenu.is_none() {
+            self.resaltar(en_submenu, None);
+        }
+    }
+
+    fn al_hacer_clic(&mut self, hwnd: HWND, x: i32, y: i32) -> Efecto {
+        let Some((nivel, en_submenu)) = self.nivel_de(hwnd) else {
+            return Efecto::Nada;
+        };
+        let c = nivel.dibujado.caja;
+        let dentro = x >= c.x && x < c.x + c.ancho && y >= c.y && y < c.y + c.alto;
+        match nivel.dibujado.opcion_en(x, y) {
+            Some(i) => self.activar(en_submenu, i, false),
+            // Clic en la sombra: como un clic fuera.
+            None if !dentro => Efecto::Cerrar {
+                devolver_foco: false,
+            },
+            None => Efecto::Nada,
+        }
+    }
+
+    fn al_pulsar_tecla(&mut self, tecla: u16) -> Efecto {
+        let en_submenu = self.teclado_en_submenu && self.submenu.is_some();
+        let nivel = match (&self.submenu, en_submenu) {
+            (Some((_, n)), true) => n,
+            _ => &self.principal,
+        };
+        let resaltada = nivel.resaltada;
+        let mover = |direccion| nivel.menu.siguiente(resaltada, direccion);
+        match tecla {
+            t if t == VK_DOWN.0 => {
+                let i = mover(Direccion::Abajo);
+                self.resaltar(en_submenu, i);
+                Efecto::Nada
+            }
+            t if t == VK_UP.0 => {
+                let i = mover(Direccion::Arriba);
+                self.resaltar(en_submenu, i);
+                Efecto::Nada
+            }
+            t if t == VK_RIGHT.0 && !en_submenu => match resaltada {
+                Some(i) => match self.activar(false, i, true) {
+                    efecto @ Efecto::AbrirSubmenu { .. } => efecto,
+                    _ => Efecto::Nada,
+                },
+                None => Efecto::Nada,
+            },
+            t if (t == VK_LEFT.0 || t == VK_ESCAPE.0) && en_submenu => Efecto::CerrarSubmenu,
+            t if t == VK_ESCAPE.0 => Efecto::Cerrar {
+                devolver_foco: true,
+            },
+            t if t == VK_RETURN.0 || t == VK_SPACE.0 => match resaltada {
+                Some(i) => self.activar(en_submenu, i, true),
+                None => Efecto::Nada,
+            },
+            _ => Efecto::Nada,
+        }
+    }
+}
+
+/// Pide a Windows un `WM_MOUSELEAVE` cuando el ratón salga de `hwnd`.
+fn seguir_salida_del_raton(hwnd: HWND) {
+    let mut seguimiento = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        let _ = TrackMouseEvent(&mut seguimiento);
+    }
+}
+
+/// Abre el submenú de la opción `opcion` del menú principal, a su derecha (o a su
+/// izquierda si no cabe).
+fn abrir_submenu(opcion: usize, con_teclado: bool) {
+    // Se prepara con el estado prestado; la ventana se crea y se enseña fuera del préstamo.
+    let preparado = MENU.with_borrow(|m| {
+        let m = m.as_ref()?;
+        let Some(Elemento::Opcion(o)) = m.principal.menu.elementos.get(opcion) else {
+            return None;
+        };
+        let submenu = o.submenu.clone()?;
+        let dibujado = m
+            .pintor
+            .dibujar_menu(&submenu, None, m.tema, m.escala)
+            .ok()?;
+        let fila = m.principal.dibujado.filas.get(opcion)?.clone()?;
+        let principal = m.principal.caja_en_pantalla();
+        let separacion = (SEPARACION_SUBMENU * m.escala).round() as i32;
+        let c = dibujado.caja;
+        // La primera opción del submenú, a la altura de la opción que lo abre.
+        let primera = dibujado
+            .filas
+            .iter()
+            .flatten()
+            .next()
+            .map_or(c.y, |f| f.start);
+        let mut x = principal.right + separacion;
+        if x + c.ancho > m.trabajo.right {
+            x = principal.left - separacion - c.ancho;
+        }
+        let y = (m.principal.origen.y + fila.start - (primera - c.y))
+            .min(m.trabajo.bottom - c.alto)
+            .max(m.trabajo.top);
+        let origen = POINT {
+            x: x - c.x,
+            y: y - c.y,
+        };
+        Some((m.dueno, submenu, dibujado, origen))
+    });
+    let Some((dueno, submenu, dibujado, origen)) = preparado else {
+        return;
+    };
+    cerrar_submenu();
+    let Ok(capa) = Capa::crear(dueno, CLASE_MENU, WS_EX_NOACTIVATE) else {
+        return;
+    };
+    if capa.presentar(&dibujado.imagen, origen).is_err() {
+        return;
+    }
+    let nivel = Nivel {
+        capa,
+        menu: submenu,
+        dibujado,
+        origen,
+        resaltada: None,
+        siguiendo_raton: false,
+    };
+    MENU.with_borrow_mut(|m| {
+        if let Some(m) = m {
+            m.submenu = Some((opcion, nivel));
+            m.teclado_en_submenu = con_teclado;
+            if con_teclado {
+                let primera = m
+                    .submenu
+                    .as_ref()
+                    .and_then(|(_, n)| n.menu.siguiente(None, Direccion::Abajo));
+                m.resaltar(true, primera);
+            }
+        }
+    });
+}
+
+fn cerrar_submenu() {
+    let submenu = MENU.with_borrow_mut(|m| {
+        let m = m.as_mut()?;
+        m.teclado_en_submenu = false;
+        m.submenu.take()
+    });
+    // La ventana se destruye fuera del préstamo.
+    drop(submenu);
+}
+
+fn aplicar(efecto: Efecto) {
+    match efecto {
+        Efecto::Nada => {}
+        Efecto::Elegir(accion) => elegir(accion),
+        Efecto::Cerrar { devolver_foco } => cerrar_menu(devolver_foco),
+        Efecto::AbrirSubmenu {
+            opcion,
+            con_teclado,
+        } => abrir_submenu(opcion, con_teclado),
+        Efecto::CerrarSubmenu => cerrar_submenu(),
+    }
+}
+
+/// Coordenadas de cliente de un mensaje de ratón.
+fn punto_de(lparam: LPARAM) -> (i32, i32) {
+    let x = (lparam.0 & 0xFFFF) as i16 as i32;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as i32;
+    (x, y)
+}
+
+/// Aplica `f` al estado del menú si no está prestado (Windows puede enviar mensajes
+/// mientras se crea o destruye una ventana con el estado en uso: esos se ignoran).
+fn con_estado(f: impl FnOnce(&mut EstadoMenu) -> Efecto) -> Efecto {
+    MENU.with(|m| match m.try_borrow_mut() {
+        Ok(mut m) => m.as_mut().map_or(Efecto::Nada, f),
+        Err(_) => Efecto::Nada,
+    })
+}
+
+unsafe extern "system" fn procedimiento(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    unsafe {
+        match msg {
+            // El submenú no se activa al hacer clic: el principal se queda el teclado.
+            WM_MOUSEACTIVATE => {
+                let es_principal = MENU.with(|m| {
+                    m.try_borrow()
+                        .ok()
+                        .and_then(|m| m.as_ref().map(|m| m.principal.capa.hwnd == hwnd))
+                        .unwrap_or(false)
+                });
+                if es_principal {
+                    DefWindowProcW(hwnd, msg, wparam, lparam)
+                } else {
+                    LRESULT(MA_NOACTIVATE as isize)
+                }
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = punto_de(lparam);
+                aplicar(con_estado(|m| m.al_mover_raton(hwnd, x, y)));
+                LRESULT(0)
+            }
+            WM_MOUSELEAVE => {
+                con_estado(|m| {
+                    m.al_salir_el_raton(hwnd);
+                    Efecto::Nada
+                });
+                LRESULT(0)
+            }
+            WM_LBUTTONUP | WM_RBUTTONUP => {
+                let (x, y) = punto_de(lparam);
+                aplicar(con_estado(|m| m.al_hacer_clic(hwnd, x, y)));
+                LRESULT(0)
+            }
+            WM_KEYDOWN => {
+                aplicar(con_estado(|m| m.al_pulsar_tecla(wparam.0 as u16)));
+                LRESULT(0)
+            }
+            // Clic fuera (otra ventana pasa a primer plano): el menú se cierra.
+            WM_ACTIVATE if (wparam.0 & 0xFFFF) as u32 == WA_INACTIVE => {
+                let es_principal = MENU.with(|m| {
+                    m.try_borrow()
+                        .ok()
+                        .and_then(|m| m.as_ref().map(|m| m.principal.capa.hwnd == hwnd))
+                        .unwrap_or(false)
+                });
+                if es_principal {
+                    CERRADO_POR_CLIC_FUERA.set(Some(Instant::now()));
+                    cerrar_menu(false);
+                }
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+}

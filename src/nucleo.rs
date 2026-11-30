@@ -61,6 +61,8 @@ impl Tramo {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Indicador {
     pub id: String,
+    /// Nombre a mostrar del Dispositivo.
+    pub nombre: String,
     pub tipo: TipoDispositivo,
     pub nivel: u8,
     pub tramo: Tramo,
@@ -77,21 +79,8 @@ pub enum ModeloWidget {
     Indicadores(Vec<Indicador>),
 }
 
-/// Texto emergente de la jarra.
+/// Texto de la ficha de la jarra.
 pub const TEXTO_JARRA: &str = "Sin dispositivos conectados";
-
-impl ModeloWidget {
-    /// Texto emergente de cada zona del Widget, de izquierda a derecha: uno por
-    /// Indicador, o uno solo para la jarra.
-    pub fn textos_emergentes(&self) -> Vec<String> {
-        match self {
-            ModeloWidget::Jarra => vec![TEXTO_JARRA.to_string()],
-            ModeloWidget::Indicadores(indicadores) => {
-                indicadores.iter().map(|i| i.texto.clone()).collect()
-            }
-        }
-    }
-}
 
 /// Compone el modelo del Widget a partir de las lecturas del ciclo.
 pub fn componer(lecturas: &[Lectura]) -> ModeloWidget {
@@ -105,6 +94,7 @@ pub fn componer(lecturas: &[Lectura]) -> ModeloWidget {
             let nivel = l.nivel.min(100);
             Indicador {
                 id: l.id.clone(),
+                nombre: l.nombre.clone(),
                 tipo: l.tipo,
                 nivel,
                 tramo: Tramo::de(nivel),

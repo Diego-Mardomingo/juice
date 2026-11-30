@@ -19,3 +19,6 @@
 .idea/
 Thumbs.db
 Desktop.ini
+
+# Worktrees de los agentes
+/.claude/worktrees/

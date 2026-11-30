@@ -20,7 +20,8 @@ use windows::Win32::Graphics::Direct2D::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_BOLD, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
+    DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_METRICS, DWriteCreateFactory,
+    IDWriteFactory, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -38,6 +39,9 @@ use windows::core::{HSTRING, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
+
+mod emergentes;
+pub use emergentes::{Caja, Emergente, Ficha, MenuDibujado};
 
 /// Tema de la barra de tareas (no el de las aplicaciones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +134,9 @@ const ZUMO: u32 = 0xEF9F27;
 /// Grosor del contorno de la jarra, en unidades del lienzo de 32×32.
 const TRAZO_JARRA: f32 = 1.8;
 
-/// Fábricas de Direct2D, DirectWrite y WIC. Vive en un único hilo.
+/// Fábricas de Direct2D, DirectWrite y WIC. Vive en un único hilo (los clones comparten
+/// las fábricas).
+#[derive(Clone)]
 pub struct Pintor {
     d2d: ID2D1Factory,
     dwrite: IDWriteFactory,
@@ -139,14 +145,17 @@ pub struct Pintor {
     fuente: HSTRING,
 }
 
-/// Texto preparado para dibujar, con su caja de tinta (lo que de verdad se pinta)
-/// relativa al origen del texto, en píxeles.
+/// Texto preparado para dibujar, en píxeles: su caja de tinta (lo que de verdad se pinta)
+/// relativa al origen del texto, y su caja de línea (ancho de avance y alto de línea,
+/// como la caja de un texto en CSS).
 struct Texto {
     layout: IDWriteTextLayout,
     tinta_izquierda: f32,
     tinta_arriba: f32,
     tinta_ancho: f32,
     tinta_alto: f32,
+    ancho: f32,
+    alto: f32,
 }
 
 impl Pintor {
@@ -167,21 +176,32 @@ impl Pintor {
 
     /// Prepara el texto del Nivel ("NN%") a la `escala` dada.
     fn texto_nivel(&self, nivel: u8, escala: f32) -> Result<Texto> {
+        self.texto(
+            &format!("{nivel}%"),
+            TAMANO_NIVEL * escala,
+            DWRITE_FONT_WEIGHT_BOLD,
+        )
+    }
+
+    /// Prepara `cadena` en una sola línea, con la fuente de la barra a `tamano` píxeles.
+    fn texto(&self, cadena: &str, tamano: f32, peso: DWRITE_FONT_WEIGHT) -> Result<Texto> {
         // Caja de maquetación holgada: la tinta se mide como lo que sobresale de ella.
         const CAJA: f32 = 1000.0;
         unsafe {
             let formato = self.dwrite.CreateTextFormat(
                 &self.fuente,
                 None,
-                DWRITE_FONT_WEIGHT_BOLD,
+                peso,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
-                TAMANO_NIVEL * escala,
+                tamano,
                 w!("es-es"),
             )?;
-            let texto: Vec<u16> = format!("{nivel}%").encode_utf16().collect();
+            let texto: Vec<u16> = cadena.encode_utf16().collect();
             let layout = self.dwrite.CreateTextLayout(&texto, &formato, CAJA, CAJA)?;
             let sobresale = layout.GetOverhangMetrics()?;
+            let mut medidas = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut medidas)?;
             let tinta_izquierda = -sobresale.left;
             let tinta_arriba = -sobresale.top;
             Ok(Texto {
@@ -190,18 +210,22 @@ impl Pintor {
                 tinta_arriba,
                 tinta_ancho: CAJA + sobresale.right - tinta_izquierda,
                 tinta_alto: CAJA + sobresale.bottom - tinta_arriba,
+                ancho: medidas.widthIncludingTrailingWhitespace,
+                alto: medidas.height,
             })
         }
     }
 
     /// Dibuja el Widget a la `escala` dada, con `alto` píxeles (el alto de la barra).
-    /// El ancho lo decide el contenido.
+    /// El ancho lo decide el contenido. La zona `resaltada` (la que está bajo el ratón)
+    /// lleva un fondo suave.
     pub fn dibujar_widget(
         &self,
         modelo: &ModeloWidget,
         tema: Tema,
         escala: f32,
         alto: u32,
+        resaltada: Option<usize>,
     ) -> Result<Dibujado> {
         match modelo {
             ModeloWidget::Jarra => {
@@ -209,7 +233,12 @@ impl Pintor {
                 let lado_px = LADO_JARRA * escala;
                 let x = (MARGEN * escala).round();
                 let y = ((alto as f32 - lado_px) / 2.0).round();
-                let imagen = self.pintar(ancho, alto, |rt| self.jarra(rt, x, y, lado_px, tema))?;
+                let imagen = self.pintar(ancho, alto, |rt| {
+                    if resaltada == Some(0) {
+                        resalte(rt, x, x + lado_px, alto, escala, tema)?;
+                    }
+                    self.jarra(rt, x, y, lado_px, tema)
+                })?;
                 Ok(Dibujado {
                     imagen,
                     // Una sola zona (la jarra) que va de 0 a `ancho`.
@@ -217,7 +246,7 @@ impl Pintor {
                 })
             }
             ModeloWidget::Indicadores(indicadores) => {
-                self.dibujar_indicadores(indicadores, tema, escala, alto)
+                self.dibujar_indicadores(indicadores, tema, escala, alto, resaltada)
             }
         }
     }
@@ -230,6 +259,7 @@ impl Pintor {
         tema: Tema,
         escala: f32,
         alto: u32,
+        resaltada: Option<usize>,
     ) -> Result<Dibujado> {
         let centro = alto as f32 / 2.0;
         let unidad_pila = ANCHO_PILA / UNIDADES_PILA.0 * escala;
@@ -285,6 +315,10 @@ impl Pintor {
             let pila_y = (centro - alto_pila / 2.0).round();
             let color_texto = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
             let trazo = self.trazo_redondeado()?;
+            if let Some(c) = resaltada.and_then(|i| colocados.get(i)) {
+                let fin = c.texto_origen.X + c.texto.tinta_izquierda + c.texto.tinta_ancho;
+                resalte(rt, c.icono_x, fin, alto, escala, tema)?;
+            }
             for c in &colocados {
                 let tipo = c.indicador.tipo;
                 self.icono(
@@ -296,7 +330,8 @@ impl Pintor {
                     &color_texto,
                     &trazo,
                 )?;
-                self.pila(rt, c.pila_x, pila_y, unidad_pila, c.indicador, tema)?;
+                let Indicador { nivel, tramo, .. } = *c.indicador;
+                self.pila(rt, c.pila_x, pila_y, unidad_pila, nivel, tramo, tema)?;
                 rt.DrawTextLayout(
                     c.texto_origen,
                     &c.texto.layout,
@@ -439,13 +474,15 @@ impl Pintor {
     /// Pila variante 5 "contorno tenue" (`battery.svg`, unidades 30×15) con la esquina en
     /// (x, y) px: contorno y borne tenues del color del tema, relleno sólido del Tramo
     /// proporcional al Nivel (mínimo visible 1,5 unidades).
+    #[allow(clippy::too_many_arguments)]
     fn pila(
         &self,
         rt: &ID2D1RenderTarget,
         x: f32,
         y: f32,
         unidad: f32,
-        indicador: &Indicador,
+        nivel: u8,
+        tramo: Tramo,
         tema: Tema,
     ) -> Result<()> {
         unsafe {
@@ -453,7 +490,7 @@ impl Pintor {
             let mut color = tema.color_texto();
             color.a = OPACIDAD_CONTORNO_PILA;
             let contorno = rt.CreateSolidColorBrush(&color, None)?;
-            let relleno = rt.CreateSolidColorBrush(&color_tramo(indicador.tramo), None)?;
+            let relleno = rt.CreateSolidColorBrush(&color_tramo(tramo), None)?;
 
             // Cuerpo: rect x0.6 y0.6 w25.4 h13.8 rx3, trazo 1.2.
             rt.DrawRoundedRectangle(&redondeado(0.6, 0.6, 26.0, 14.4, 3.0), &contorno, 1.2, None);
@@ -483,7 +520,7 @@ impl Pintor {
 
             // Relleno: rect desde (2.4, 2.4) de alto 10.2 y ancho max(1.5, 21.8·Nivel/100),
             // recortado por el hueco interior redondeado (rx 0.9).
-            let ancho = (21.8 * indicador.nivel as f32 / 100.0).max(1.5);
+            let ancho = (21.8 * nivel as f32 / 100.0).max(1.5);
             let hueco = self
                 .d2d
                 .CreateRoundedRectangleGeometry(&redondeado(2.4, 2.4, 24.2, 12.6, 0.9))?;
@@ -621,6 +658,45 @@ impl Pintor {
     }
 }
 
+/// Alto del fondo del Indicador bajo el ratón, separación a cada lado y radio (DIP).
+const ALTO_RESALTE: f32 = 40.0;
+const HOLGURA_RESALTE: f32 = 5.0;
+const RADIO_RESALTE: f32 = 4.0;
+
+/// Fondo suave del Indicador bajo el ratón (blanco al 8 % / negro al 6 %), de la columna
+/// `desde` a `hasta` (px) más una holgura a cada lado, centrado en vertical.
+fn resalte(
+    rt: &ID2D1RenderTarget,
+    desde: f32,
+    hasta: f32,
+    alto: u32,
+    escala: f32,
+    tema: Tema,
+) -> Result<()> {
+    let holgura = (HOLGURA_RESALTE * escala).round();
+    let alto_resalte = (ALTO_RESALTE * escala).round().min(alto as f32);
+    let arriba = ((alto as f32 - alto_resalte) / 2.0).round();
+    let color = match tema {
+        Tema::Oscuro => rgba(0xFFFFFF, 0.08),
+        Tema::Claro => rgba(0x000000, 0.06),
+    };
+    unsafe {
+        let pincel = rt.CreateSolidColorBrush(&color, None)?;
+        let radio = RADIO_RESALTE * escala;
+        rt.FillRoundedRectangle(
+            &redondeado(
+                desde - holgura,
+                arriba,
+                hasta + holgura,
+                arriba + alto_resalte,
+                radio,
+            ),
+            &pincel,
+        );
+    }
+    Ok(())
+}
+
 /// Escala uniforme `unidad` y traslado a (x, y).
 fn transformacion(x: f32, y: f32, unidad: f32) -> Matrix3x2 {
     Matrix3x2 {
@@ -654,6 +730,11 @@ fn redondeado(
 
 fn punto(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
+}
+
+/// Color `hex` con opacidad `a`.
+fn rgba(hex: u32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { a, ..rgb(hex) }
 }
 
 fn rgb(hex: u32) -> D2D1_COLOR_F {

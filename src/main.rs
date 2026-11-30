@@ -2,7 +2,9 @@
 //!
 //! La ventana de control vigila el entorno de la barra (cada segundo, al moverse la
 //! bandeja, al cambiar el tema, la escala o la resolución y cuando Explorer avisa con
-//! `TaskbarCreated`) y, según decida el Vigía, crea o repinta el Widget.
+//! `TaskbarCreated`) y, según decida el Vigía, crea o repinta el Widget. También lleva la
+//! interacción: resalta el Indicador bajo el ratón, enseña su ficha tras un retardo y abre
+//! el menú con cualquiera de los dos clics.
 //!
 //! - `juice.exe`: arranca juice (si ya está en marcha, no hace nada).
 //! - `juice.exe --salir`: pide al juice en marcha que se cierre limpiamente (lo usa el despliegue).
@@ -12,36 +14,39 @@
 use std::cell::{Cell, RefCell};
 
 use juice::barra::{
-    Barra, WM_JUICE_MENU, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia, vigilancia_atendida,
+    Barra, WM_JUICE_MENU, WM_JUICE_RATON, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia,
+    vigilancia_atendida,
 };
-use juice::dibujo::Pintor;
+use juice::dibujo::{Ficha, Pintor};
+use juice::emergente::{
+    self, Ancla, VentanaFicha, WM_JUICE_ACCION, WM_JUICE_MENU_CERRADO, abrir_menu,
+};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
-use juice::nucleo::{Lectura, componer};
+use juice::menu::{self, Cabecera, menu_general};
+use juice::nucleo::{Lectura, ModeloWidget, componer};
 use juice::registro::registrar;
 use juice::vigia::{Accion, Entorno, decidir};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_NULL, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
+    KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
 const CLASE_CONTROL: PCWSTR = w!("juice.control");
 const MUTEX_INSTANCIA: PCWSTR = w!(r"Local\juice.instancia");
 
-const ID_SALIR: usize = 1;
-const ID_REFRESCAR: usize = 2;
-
 /// Temporizador de la vigilancia periódica de la barra.
 const TEMPORIZADOR_VIGIA: usize = 1;
+/// Temporizador del retardo antes de enseñar la ficha.
+const TEMPORIZADOR_FICHA: usize = 2;
 /// Cada cuánto se vigila la barra aunque nadie avise (Explorer no avisa de todo).
 const INTERVALO_VIGIA_MS: u32 = 1000;
 
@@ -63,6 +68,18 @@ struct Juice {
     lecturas: Vec<Lectura>,
     /// Tamaño del último Widget pintado, para registrar solo los cambios.
     tamano_pintado: Cell<Option<(u32, u32)>>,
+    /// Último modelo pintado: de él salen la ficha y la cabecera del menú.
+    modelo: RefCell<ModeloWidget>,
+    /// La ficha (`None` si no se pudo crear su ventana).
+    ficha: Option<VentanaFicha>,
+    /// Zona del Widget bajo el ratón.
+    zona_raton: Cell<Option<usize>>,
+    /// Zona cuya ficha está a la vista.
+    ficha_en: Cell<Option<usize>>,
+    /// Zona sobre la que está abierto el menú.
+    menu_en: Cell<Option<usize>>,
+    /// Zona sobre la que se abrió el último menú (para que un clic sobre ella lo cierre).
+    ultimo_menu_en: Cell<Option<usize>>,
 }
 
 thread_local! {
@@ -88,6 +105,9 @@ fn main() -> Result<()> {
     let control = crear_ventana_control()?;
     let pintor = Pintor::nuevo()?;
     let lector = Lector::arrancar(control);
+    let ficha = VentanaFicha::crear(control)
+        .inspect_err(|e| registrar(format!("ficha: no se pudo crear su ventana: {e}")))
+        .ok();
     JUICE.with_borrow_mut(|j| {
         *j = Some(Juice {
             control,
@@ -98,6 +118,12 @@ fn main() -> Result<()> {
             lector,
             lecturas: Vec::new(),
             tamano_pintado: Cell::new(None),
+            modelo: RefCell::new(ModeloWidget::Jarra),
+            ficha,
+            zona_raton: Cell::new(None),
+            ficha_en: Cell::new(None),
+            menu_en: Cell::new(None),
+            ultimo_menu_en: Cell::new(None),
         })
     });
     // La primera vigilancia crea el Widget. Si la barra no está (Explorer arrancando),
@@ -221,32 +247,41 @@ fn registrar_fallo(fallo: String) {
 fn redibujar() {
     let mut fallo = None;
     JUICE.with_borrow(|j| {
-        let Some(Juice {
-            pintor,
-            barra: Some(barra),
-            entorno_pintado,
-            ultimo_fallo,
-            lecturas,
-            tamano_pintado,
-            ..
-        }) = j
+        let Some(
+            juice @ Juice {
+                pintor,
+                barra: Some(barra),
+                entorno_pintado,
+                ultimo_fallo,
+                lecturas,
+                tamano_pintado,
+                ..
+            },
+        ) = j
         else {
             return;
         };
         let modelo = componer(lecturas);
+        let resaltada = juice.menu_en.get().or(juice.zona_raton.get());
         let resultado = medir_entorno()
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
             .and_then(|entorno| {
-                let textos = modelo.textos_emergentes();
                 let imagen = pintor
-                    .dibujar_widget(&modelo, entorno.tema, entorno.escala(), entorno.alto_barra)
+                    .dibujar_widget(
+                        &modelo,
+                        entorno.tema,
+                        entorno.escala(),
+                        entorno.alto_barra,
+                        resaltada,
+                    )
                     .and_then(|dibujado| {
-                        barra.presentar(&dibujado, &textos, &entorno)?;
+                        barra.presentar(&dibujado, &entorno)?;
                         Ok(dibujado.imagen)
                     })
                     .map_err(|e| e.to_string())?;
                 Ok((entorno, imagen))
             });
+        juice.modelo.replace(modelo);
         match resultado {
             Ok((entorno, imagen)) => {
                 ultimo_fallo.replace(None);
@@ -274,10 +309,161 @@ fn redibujar() {
     if let Some(fallo) = fallo {
         registrar_fallo(fallo);
     }
+    // Si la ficha está a la vista, se actualiza con el modelo nuevo (el Nivel ha podido
+    // cambiar mientras se ve).
+    if let Some(zona) = JUICE.with_borrow(|j| j.as_ref().and_then(|j| j.ficha_en.get())) {
+        mostrar_ficha(zona);
+    }
 }
 
-/// Ventana oculta de nivel superior: recibe los mensajes del Widget, es la dueña de los
-/// menús y es la que encuentra `--salir`.
+/// Dónde anclar una ventana emergente sobre la zona `zona` del Widget.
+fn ancla_de(juice: &Juice, zona: usize) -> Option<Ancla> {
+    let barra = juice.barra.as_ref()?;
+    let rect = barra.rect_zona(zona)?;
+    let entorno = medir_entorno()?;
+    Some(Ancla {
+        centro_x: (rect.left + rect.right) / 2,
+        barra: barra.rect_barra()?,
+        tema: entorno.tema,
+        escala: entorno.escala(),
+    })
+}
+
+/// Enseña (o actualiza) la ficha de la zona `zona`; si la zona ya no existe, la esconde.
+fn mostrar_ficha(zona: usize) {
+    JUICE.with_borrow(|j| {
+        let Some(juice) = j else { return };
+        let Some(ventana) = &juice.ficha else { return };
+        let modelo = juice.modelo.borrow();
+        let ficha = match &*modelo {
+            ModeloWidget::Jarra if zona == 0 => Some(Ficha::Jarra),
+            ModeloWidget::Indicadores(indicadores) => indicadores.get(zona).map(Ficha::Indicador),
+            ModeloWidget::Jarra => None,
+        };
+        let mostrada = ficha
+            .zip(ancla_de(juice, zona))
+            .map(|(ficha, ancla)| ventana.mostrar(&juice.pintor, &ficha, &ancla));
+        match mostrada {
+            Some(Ok(())) => juice.ficha_en.set(Some(zona)),
+            Some(Err(e)) => {
+                registrar(format!("ficha: no se pudo enseñar: {e}"));
+                ventana.ocultar();
+                juice.ficha_en.set(None);
+            }
+            None => {
+                ventana.ocultar();
+                juice.ficha_en.set(None);
+            }
+        }
+    });
+}
+
+fn ocultar_ficha(control: HWND) {
+    unsafe {
+        let _ = KillTimer(Some(control), TEMPORIZADOR_FICHA);
+    }
+    JUICE.with_borrow(|j| {
+        if let Some(juice) = j {
+            juice.ficha_en.set(None);
+            if let Some(ficha) = &juice.ficha {
+                ficha.ocultar();
+            }
+        }
+    });
+}
+
+/// El ratón ha pasado a la zona `zona` del Widget (`None`: ha salido).
+fn al_mover_el_raton(control: HWND, zona: Option<usize>) {
+    let Some((ficha_visible, menu_abierto)) = JUICE.with_borrow(|j| {
+        let juice = j.as_ref()?;
+        juice.zona_raton.set(zona);
+        Some((
+            juice.ficha_en.get().is_some(),
+            juice.menu_en.get().is_some(),
+        ))
+    }) else {
+        return;
+    };
+    redibujar();
+    match zona {
+        None => ocultar_ficha(control),
+        // Con el menú abierto no hay ficha.
+        Some(_) if menu_abierto => {}
+        // Si ya se ve una ficha, se pasa a la nueva zona sin esperar, como los tooltips.
+        Some(zona) if ficha_visible => mostrar_ficha(zona),
+        Some(_) => unsafe {
+            SetTimer(
+                Some(control),
+                TEMPORIZADOR_FICHA,
+                GetDoubleClickTime(),
+                None,
+            );
+        },
+    }
+}
+
+/// Clic sobre la zona `zona` del Widget: abre el menú sobre ella. `anterior` es la ventana
+/// que estaba en primer plano antes del clic.
+fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>) {
+    let zona = zona.unwrap_or(0);
+    // Un clic sobre la zona del menú que acaba de cerrarse (el propio clic lo ha cerrado
+    // al quitarle el primer plano) no lo vuelve a abrir: hace de interruptor.
+    let ultimo = JUICE.with_borrow(|j| j.as_ref().and_then(|j| j.ultimo_menu_en.get()));
+    if emergente::recien_cerrado_por_clic() && ultimo == Some(zona) {
+        return;
+    }
+    ocultar_ficha(control);
+    let preparado = JUICE.with_borrow(|j| {
+        let juice = j.as_ref()?;
+        let ancla = ancla_de(juice, zona)?;
+        let mut menu = menu_general();
+        if let ModeloWidget::Indicadores(indicadores) = &*juice.modelo.borrow() {
+            menu.cabecera = indicadores.get(zona).map(Cabecera::de);
+        }
+        Some((juice.pintor.clone(), menu, ancla))
+    });
+    let Some((pintor, menu, ancla)) = preparado else {
+        return;
+    };
+    // Sin préstamos de JUICE: abrir el menú envía mensajes de ventana.
+    match abrir_menu(control, &pintor, menu, &ancla, anterior) {
+        Ok(()) => {
+            JUICE.with_borrow(|j| {
+                if let Some(juice) = j {
+                    juice.menu_en.set(Some(zona));
+                    juice.ultimo_menu_en.set(Some(zona));
+                }
+            });
+            redibujar();
+        }
+        Err(e) => registrar(format!("menú: no se pudo abrir: {e}")),
+    }
+}
+
+fn al_cerrar_el_menu() {
+    JUICE.with_borrow(|j| {
+        if let Some(juice) = j {
+            juice.menu_en.set(None);
+        }
+    });
+    redibujar();
+}
+
+fn ejecutar(control: HWND, accion: menu::Accion) {
+    match accion {
+        menu::Accion::Salir => unsafe {
+            let _ = PostMessageW(Some(control), WM_CLOSE, WPARAM(0), LPARAM(0));
+        },
+        menu::Accion::Refrescar => JUICE.with_borrow(|j| {
+            if let Some(lector) = j.as_ref().and_then(|j| j.lector.as_ref()) {
+                lector.refrescar();
+            }
+        }),
+    }
+}
+
+/// Ventana oculta de nivel superior: recibe los mensajes del Widget, es la dueña de la
+/// ficha y los menús y es la que encuentra `--salir`.
 fn crear_ventana_control() -> Result<HWND> {
     unsafe {
         let instancia = GetModuleHandleW(None)?;
@@ -306,43 +492,6 @@ fn crear_ventana_control() -> Result<HWND> {
     }
 }
 
-/// Menú contextual nativo. Devuelve el identificador elegido (0 si se cancela).
-///
-/// Para que el menú se cierre al hacer clic fuera, su dueña tiene que estar en primer
-/// plano; al terminar se devuelve el foco a `anterior` (la que lo tenía antes del clic),
-/// salvo que el usuario haya cerrado el menú haciendo clic en otra ventana.
-fn mostrar_menu(control: HWND, anterior: HWND) -> usize {
-    unsafe {
-        let Ok(menu) = CreatePopupMenu() else {
-            return 0;
-        };
-        let _ = AppendMenuW(menu, MF_STRING, ID_REFRESCAR, w!("Refrescar ahora"));
-        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, ID_SALIR, w!("Salir"));
-
-        let mut cursor = POINT::default();
-        let _ = GetCursorPos(&mut cursor);
-        let _ = SetForegroundWindow(control);
-        let elegido = TrackPopupMenu(
-            menu,
-            TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
-            cursor.x,
-            cursor.y,
-            None,
-            control,
-            None,
-        )
-        .0 as usize;
-        let _ = PostMessageW(Some(control), WM_NULL, WPARAM(0), LPARAM(0));
-        let _ = DestroyMenu(menu);
-
-        if GetForegroundWindow() == control && !anterior.is_invalid() {
-            let _ = SetForegroundWindow(anterior);
-        }
-        elegido
-    }
-}
-
 unsafe extern "system" fn procedimiento_control(
     hwnd: HWND,
     msg: u32,
@@ -352,18 +501,36 @@ unsafe extern "system" fn procedimiento_control(
     unsafe {
         match msg {
             WM_JUICE_MENU => {
-                // Sin préstamos de JUICE activos: el menú tiene su propio bucle de mensajes.
                 let anterior = HWND(wparam.0 as *mut _);
-                match mostrar_menu(hwnd, anterior) {
-                    ID_SALIR => {
-                        let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-                    }
-                    ID_REFRESCAR => JUICE.with_borrow(|j| {
-                        if let Some(lector) = j.as_ref().and_then(|j| j.lector.as_ref()) {
-                            lector.refrescar();
-                        }
-                    }),
-                    _ => {}
+                al_hacer_clic(hwnd, anterior, zona_de(lparam));
+                LRESULT(0)
+            }
+            WM_JUICE_RATON => {
+                al_mover_el_raton(hwnd, zona_de(lparam));
+                LRESULT(0)
+            }
+            WM_JUICE_MENU_CERRADO => {
+                al_cerrar_el_menu();
+                LRESULT(0)
+            }
+            WM_JUICE_ACCION => {
+                if let Some(accion) = emergente::tomar_accion() {
+                    ejecutar(hwnd, accion);
+                }
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TEMPORIZADOR_FICHA => {
+                let _ = KillTimer(Some(hwnd), TEMPORIZADOR_FICHA);
+                let zona = JUICE.with_borrow(|j| {
+                    let juice = j.as_ref()?;
+                    juice
+                        .menu_en
+                        .get()
+                        .is_none()
+                        .then(|| juice.zona_raton.get())?
+                });
+                if let Some(zona) = zona {
+                    mostrar_ficha(zona);
                 }
                 LRESULT(0)
             }
@@ -394,6 +561,7 @@ unsafe extern "system" fn procedimiento_control(
             WM_CLOSE => {
                 // Quitar el Widget de la barra antes de terminar.
                 registrar("juice sale");
+                emergente::cerrar_menu(false);
                 let juice = JUICE.with_borrow_mut(Option::take);
                 drop(juice);
                 let _ = DestroyWindow(hwnd);
@@ -406,4 +574,9 @@ unsafe extern "system" fn procedimiento_control(
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
+}
+
+/// Zona del Widget que lleva un mensaje de la Barra en `lparam` (-1: ninguna).
+fn zona_de(lparam: LPARAM) -> Option<usize> {
+    usize::try_from(lparam.0).ok()
 }
