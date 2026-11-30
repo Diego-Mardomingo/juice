@@ -8,7 +8,7 @@
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -21,8 +21,10 @@ use crate::vxe;
 /// Mensaje que recibe el destino cuando hay lecturas nuevas.
 pub const WM_JUICE_LECTURAS: u32 = WM_APP + 2;
 
-/// Cada cuánto se leen los Dispositivos aunque nadie lo pida.
-const INTERVALO: Duration = Duration::from_secs(30);
+/// Cada cuánto se leen los Dispositivos aunque nadie lo pida. Más corto que lo que tarda
+/// el ratón VXE en dormirse (6–10 s): cada vez que se usa, se lee despierto al menos una
+/// vez. Una lectura cuesta unos 30 ms en este hilo.
+const INTERVALO: Duration = Duration::from_secs(5);
 
 pub struct Lector {
     /// Cada mensaje pide una lectura inmediata. Al soltar el `Lector` el hilo termina.
@@ -75,16 +77,17 @@ impl Lector {
 
 fn bucle(destino: HWND, peticiones: &Receiver<()>, envio: &Sender<Vec<Lectura>>) {
     let mut fallos_anteriores = Vec::new();
+    let mut memoria_vxe = vxe::Memoria::default();
     loop {
         let bluetooth::Ciclo {
             mut lecturas,
             mut fallos,
         } = bluetooth::leer();
-        match vxe::leer() {
-            Ok(Some(raton)) => lecturas.push(raton),
-            Ok(None) => {}
-            Err(fallo) => fallos.push(format!("vxe: {fallo}")),
+        let consulta = vxe::consultar();
+        if let Err(fallo) = &consulta {
+            fallos.push(format!("vxe: {fallo}"));
         }
+        lecturas.extend(memoria_vxe.leer(consulta, Instant::now()));
         // Un fallo que se repite en cada ciclo se registra solo la primera vez.
         for fallo in &fallos {
             if !fallos_anteriores.contains(fallo) {

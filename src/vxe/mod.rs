@@ -6,6 +6,8 @@
 //! - Cada lectura pregunta primero por el enlace (si el ratón está al otro lado) y, si lo
 //!   está, por la batería. El receptor contesta aunque el ratón esté apagado o dormido; en
 //!   ese caso dice que no hay enlace y no contesta a la petición de batería.
+//! - El ratón se duerme a los 6–10 s de dejarlo quieto: la [`Memoria`] lo sigue contando
+//!   como Conectado (Dormido) con su último Nivel durante [`SIESTA_MAXIMA`].
 //! - El protocolo está en [`codec`]; el acceso a Windows, en [`hid`].
 
 pub mod codec;
@@ -49,34 +51,71 @@ pub fn consultar() -> Result<Estado, String> {
         return Ok(Estado::SinReceptor);
     };
     match preguntar(&receptor, Comando::Enlace)? {
-        Mensaje::Enlace { conectado: false } => return Ok(Estado::RatonDesconectado),
-        Mensaje::Enlace { conectado: true } => {}
-        otro => return Err(format!("respuesta inesperada al enlace: {otro:?}")),
+        Some(Mensaje::Enlace { conectado: false }) => return Ok(Estado::RatonDesconectado),
+        Some(Mensaje::Enlace { conectado: true }) => {}
+        None => return Err("sin respuesta al enlace".into()),
+        Some(otro) => return Err(format!("respuesta inesperada al enlace: {otro:?}")),
     }
     match preguntar(&receptor, Comando::Bateria)? {
-        Mensaje::Bateria(bateria) => Ok(Estado::Conectado(bateria)),
-        otro => Err(format!("respuesta inesperada a la batería: {otro:?}")),
+        Some(Mensaje::Bateria(bateria)) => Ok(Estado::Conectado(bateria)),
+        // El ratón se ha dormido entre las dos preguntas: el receptor ya no le llega.
+        None => Ok(Estado::RatonDesconectado),
+        Some(otro) => Err(format!("respuesta inesperada a la batería: {otro:?}")),
     }
 }
 
-/// Lee el ratón VXE para el Lector. Solo devuelve [`Lectura`] si el ratón está Conectado:
-/// sin receptor, con el ratón apagado o si algo falla (`Err`), el ratón no aparece.
-pub fn leer() -> Result<Option<Lectura>, String> {
-    Ok(match consultar()? {
-        Estado::Conectado(bateria) => Some(Lectura {
+/// Cuánto sigue contando como Conectado un ratón Dormido desde la última vez que se leyó
+/// su Nivel.
+pub const SIESTA_MAXIMA: Duration = Duration::from_secs(15 * 60);
+
+/// Lo que el origen VXE recuerda entre ciclos para no confundir Dormido con desconectado.
+///
+/// El ratón se duerme a los 6–10 s de dejarlo quieto y entonces el receptor dice que no hay
+/// enlace, igual que con el ratón apagado. Mientras se haya leído hace menos de
+/// [`SIESTA_MAXIMA`], cuenta como Dormido: Conectado y con su último Nivel.
+#[derive(Debug, Default)]
+pub struct Memoria {
+    /// Último Nivel leído y cuándo.
+    ultimo: Option<(u8, Instant)>,
+}
+
+impl Memoria {
+    /// Convierte la consulta al receptor (de [`consultar`]) hecha en `ahora` en la Lectura
+    /// del ratón para el Lector. Un `Err` cuenta como Dormido: el receptor está, pero no ha
+    /// contestado bien. Sin receptor, el ratón desaparece y se olvida su Nivel.
+    pub fn leer(&mut self, consulta: Result<Estado, String>, ahora: Instant) -> Option<Lectura> {
+        let nivel = match consulta {
+            Ok(Estado::Conectado(bateria)) => {
+                self.ultimo = Some((bateria.nivel, ahora));
+                bateria.nivel
+            }
+            Ok(Estado::SinReceptor) => {
+                self.ultimo = None;
+                return None;
+            }
+            Ok(Estado::RatonDesconectado) | Err(_) => match self.ultimo {
+                Some((nivel, momento))
+                    if ahora.saturating_duration_since(momento) < SIESTA_MAXIMA =>
+                {
+                    nivel
+                }
+                _ => return None,
+            },
+        };
+        Some(Lectura {
             id: ID.into(),
             nombre: NOMBRE.into(),
             tipo: TipoDispositivo::Raton,
-            nivel: bateria.nivel,
+            nivel,
             conectado: true,
-        }),
-        Estado::SinReceptor | Estado::RatonDesconectado => None,
-    })
+        })
+    }
 }
 
 /// Envía la petición de un comando y espera su respuesta, descartando por el camino los
 /// informes que no lo son (avisos, respuestas a otros comandos, informes inválidos).
-fn preguntar(receptor: &Receptor, comando: Comando) -> Result<Mensaje, String> {
+/// `Ok(None)` si no llega en [`ESPERA_RESPUESTA`].
+fn preguntar(receptor: &Receptor, comando: Comando) -> Result<Option<Mensaje>, String> {
     receptor.enviar(&peticion(comando))?;
     let limite = Instant::now() + ESPERA_RESPUESTA;
     let mut ultimo_invalido: Option<InformeInvalido> = None;
@@ -88,13 +127,17 @@ fn preguntar(receptor: &Receptor, comando: Comando) -> Result<Mensaje, String> {
             receptor.recibir(Some(resta))?
         };
         let Some(informe) = informe else {
-            let detalle =
-                ultimo_invalido.map_or(String::new(), |e| format!(" (último informe: {e:?})"));
-            return Err(format!("sin respuesta a {comando:?}{detalle}"));
+            // Informes llegaron, pero ninguno válido: eso sí es un fallo.
+            return match ultimo_invalido {
+                Some(e) => Err(format!(
+                    "{comando:?} sin respuesta válida (último informe: {e:?})"
+                )),
+                None => Ok(None),
+            };
         };
         match interpretar(&informe) {
-            Ok(m @ Mensaje::Enlace { .. }) if comando == Comando::Enlace => return Ok(m),
-            Ok(m @ Mensaje::Bateria(_)) if comando == Comando::Bateria => return Ok(m),
+            Ok(m @ Mensaje::Enlace { .. }) if comando == Comando::Enlace => return Ok(Some(m)),
+            Ok(m @ Mensaje::Bateria(_)) if comando == Comando::Bateria => return Ok(Some(m)),
             Ok(_) => {}
             Err(e) => ultimo_invalido = Some(e),
         }

@@ -65,7 +65,6 @@ fn main() {
     }
 
     println!("\nconsultar(): {:?}", juice::vxe::consultar());
-    println!("leer():      {:?}", juice::vxe::leer());
 }
 
 fn escuchar(duracion: Duration) {
