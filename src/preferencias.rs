@@ -69,6 +69,11 @@ impl Preferencias {
         self.dispositivos.get(id).is_some_and(|r| r.oculto)
     }
 
+    /// Si el Dispositivo `id` está Fijado.
+    pub fn es_fijado(&self, id: &str) -> bool {
+        self.dispositivos.get(id).is_some_and(|r| r.fijado)
+    }
+
     /// Los Dispositivos Ocultos (identidad y recuerdo), ordenados por nombre.
     pub fn ocultos(&self) -> Vec<(&str, &Recuerdo)> {
         let mut ocultos: Vec<_> = self

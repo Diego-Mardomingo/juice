@@ -200,11 +200,7 @@ pub fn menu_de_indicador(
     inicio_activo: bool,
 ) -> Menu {
     let general = menu_general(preferencias, inicio_activo);
-    let fijado = preferencias
-        .dispositivos
-        .get(&indicador.id)
-        .is_some_and(|r| r.fijado);
-    let fijar = if fijado {
+    let fijar = if preferencias.es_fijado(&indicador.id) {
         Opcion::nueva(
             "No fijar",
             IconoMenu::Fijar,

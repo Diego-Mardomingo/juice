@@ -249,7 +249,7 @@ impl VentanaFicha {
 // ---------- Menú ----------
 
 /// Un menú a la vista (el principal o el submenú).
-struct Nivel {
+struct MenuVisible {
     capa: Capa,
     menu: Menu,
     dibujado: MenuDibujado,
@@ -260,7 +260,7 @@ struct Nivel {
     siguiendo_raton: bool,
 }
 
-impl Nivel {
+impl MenuVisible {
     fn caja_en_pantalla(&self) -> RECT {
         let c = self.dibujado.caja;
         RECT {
@@ -279,9 +279,9 @@ struct EstadoMenu {
     escala: f32,
     /// Monitor en el que se abre el menú (área de trabajo), para colocar el submenú.
     trabajo: RECT,
-    principal: Nivel,
+    principal: MenuVisible,
     /// Submenú abierto y la opción del principal que lo abre.
-    submenu: Option<(usize, Nivel)>,
+    submenu: Option<(usize, MenuVisible)>,
     /// El teclado mueve el submenú en vez del principal.
     teclado_en_submenu: bool,
     /// Última posición del cursor (pantalla) vista en un `WM_MOUSEMOVE`. Windows también
@@ -323,7 +323,7 @@ pub fn abrir_menu(
             x: ancla.centro_x,
             y: ancla.barra.top,
         }),
-        principal: Nivel {
+        principal: MenuVisible {
             capa,
             menu,
             dibujado,
@@ -347,11 +347,6 @@ pub fn abrir_menu(
         let _ = SetForegroundWindow(hwnd);
     }
     Ok(())
-}
-
-/// Hay un menú abierto.
-pub fn menu_abierto() -> bool {
-    MENU.with_borrow(Option::is_some)
 }
 
 /// El último menú se cerró por un clic fuera hace muy poco: el clic que lo cerró era
@@ -423,7 +418,7 @@ enum Efecto {
 }
 
 impl EstadoMenu {
-    fn nivel_de(&mut self, hwnd: HWND) -> Option<(&mut Nivel, bool)> {
+    fn nivel_de(&mut self, hwnd: HWND) -> Option<(&mut MenuVisible, bool)> {
         if self.principal.capa.hwnd == hwnd {
             return Some((&mut self.principal, false));
         }
@@ -646,7 +641,7 @@ fn abrir_submenu(opcion: usize, con_teclado: bool) {
     if capa.presentar(&dibujado.imagen, origen).is_err() {
         return;
     }
-    let nivel = Nivel {
+    let nivel = MenuVisible {
         capa,
         menu: submenu,
         dibujado,

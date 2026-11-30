@@ -611,7 +611,7 @@ impl Pintor {
                 format!("trazado SVG: {d}"),
             )
         };
-        let fichas = fichas_svg(d).ok_or_else(invalido)?;
+        let piezas = piezas_svg(d).ok_or_else(invalido)?;
         unsafe {
             let geometria = self.d2d.CreatePathGeometry()?;
             let sink = geometria.Open()?;
@@ -620,19 +620,19 @@ impl Pintor {
             let mut abierta = false;
             let mut i = 0;
             let mut orden = ' ';
-            while i < fichas.len() {
-                if let FichaSvg::Orden(o) = fichas[i] {
+            while i < piezas.len() {
+                if let PiezaSvg::Orden(o) = piezas[i] {
                     orden = o;
                     i += 1;
                 }
                 let relativa = orden.is_ascii_lowercase();
                 let mut numeros = |n: usize| -> Option<Vec<f32>> {
-                    let v: Option<Vec<f32>> = fichas
+                    let v: Option<Vec<f32>> = piezas
                         .get(i..i + n)?
                         .iter()
                         .map(|f| match f {
-                            FichaSvg::Numero(v) => Some(*v),
-                            FichaSvg::Orden(_) => None,
+                            PiezaSvg::Numero(v) => Some(*v),
+                            PiezaSvg::Orden(_) => None,
                         })
                         .collect();
                     i += n;
@@ -717,18 +717,18 @@ impl Pintor {
     }
 }
 
-enum FichaSvg {
+enum PiezaSvg {
     Orden(char),
     Numero(f32),
 }
 
 /// Trocea un trazado SVG en órdenes y números ("1.6-2.1", ".5" y "-.5" incluidos).
-fn fichas_svg(d: &str) -> Option<Vec<FichaSvg>> {
-    let mut fichas = Vec::new();
+fn piezas_svg(d: &str) -> Option<Vec<PiezaSvg>> {
+    let mut piezas = Vec::new();
     let mut numero = String::new();
-    let cerrar = |numero: &mut String, fichas: &mut Vec<FichaSvg>| -> Option<()> {
+    let cerrar = |numero: &mut String, piezas: &mut Vec<PiezaSvg>| -> Option<()> {
         if !numero.is_empty() {
-            fichas.push(FichaSvg::Numero(numero.parse().ok()?));
+            piezas.push(PiezaSvg::Numero(numero.parse().ok()?));
             numero.clear();
         }
         Some(())
@@ -736,24 +736,24 @@ fn fichas_svg(d: &str) -> Option<Vec<FichaSvg>> {
     for c in d.chars() {
         match c {
             'M' | 'm' | 'L' | 'l' | 'H' | 'h' | 'V' | 'v' | 'C' | 'c' | 'A' | 'a' | 'Z' | 'z' => {
-                cerrar(&mut numero, &mut fichas)?;
-                fichas.push(FichaSvg::Orden(c));
+                cerrar(&mut numero, &mut piezas)?;
+                piezas.push(PiezaSvg::Orden(c));
             }
             '-' => {
-                cerrar(&mut numero, &mut fichas)?;
+                cerrar(&mut numero, &mut piezas)?;
                 numero.push(c);
             }
             '.' if numero.contains('.') => {
-                cerrar(&mut numero, &mut fichas)?;
+                cerrar(&mut numero, &mut piezas)?;
                 numero.push(c);
             }
             '0'..='9' | '.' => numero.push(c),
-            ' ' | ',' => cerrar(&mut numero, &mut fichas)?,
+            ' ' | ',' => cerrar(&mut numero, &mut piezas)?,
             _ => return None,
         }
     }
-    cerrar(&mut numero, &mut fichas)?;
-    Some(fichas)
+    cerrar(&mut numero, &mut piezas)?;
+    Some(piezas)
 }
 
 /// Escribe `texto` con su caja de línea centrada en vertical en la franja que empieza en

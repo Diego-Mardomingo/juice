@@ -39,7 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
     KillTimer, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    WM_ENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -153,8 +153,14 @@ fn main() -> Result<()> {
 
 /// Carga las preferencias y, si es el primer arranque, activa el inicio con Windows y
 /// guarda que ya se hizo (aunque activarlo falle: no se reintenta en cada arranque).
+///
+/// Si el archivo ya existía (aunque esté corrupto) no es el primer arranque: un archivo
+/// dañado no debe reactivar el inicio que el usuario desactivó.
 fn cargar_preferencias() -> Preferencias {
     let mut preferencias = Preferencias::cargar();
+    if juice::preferencias::ruta().is_some_and(|r| r.exists()) {
+        preferencias.primer_arranque_hecho = true;
+    }
     if al_arrancar(&mut preferencias) {
         match Inicio::de_juice().activar() {
             Ok(()) => registrar("inicio: primer arranque, juice se iniciará con Windows"),
@@ -665,6 +671,15 @@ unsafe extern "system" fn procedimiento_control(
             _ if msg != 0 && msg == TASKBAR_CREATED.get() => {
                 registrar("barra: Explorer ha creado la barra de tareas");
                 pedir_vigilancia(hwnd);
+                LRESULT(0)
+            }
+            // Windows se apaga o cierra la sesión: el proceso puede acabar sin WM_CLOSE.
+            WM_ENDSESSION if wparam.0 != 0 => {
+                JUICE.with_borrow(|j| {
+                    if let Some(juice) = j {
+                        guardar_preferencias(juice);
+                    }
+                });
                 LRESULT(0)
             }
             WM_CLOSE => {
