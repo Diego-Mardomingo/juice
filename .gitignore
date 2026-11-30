@@ -1,0 +1,21 @@
+# Contexto y material de trabajo local (no se versiona)
+/CONTEXT.md
+/design/
+
+# Documentos de los skills (solo en local)
+/CLAUDE.md
+/GLOSSARY.md
+/docs/agents/
+/docs/adr/
+/.scratch/
+
+# Rust
+/target/
+**/*.rs.bk
+*.pdb
+
+# Editor / SO
+.vscode/
+.idea/
+Thumbs.db
+Desktop.ini
