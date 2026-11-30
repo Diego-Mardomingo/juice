@@ -119,3 +119,49 @@ fn el_texto_emergente_de_la_jarra_explica_que_no_hay_dispositivos() {
         ["Sin dispositivos conectados"]
     );
 }
+
+fn raton_vxe(nivel: u8, conectado: bool) -> Lectura {
+    Lectura {
+        id: "vxe:373B:1085".into(),
+        nombre: "Ratón VXE".into(),
+        tipo: TipoDispositivo::Raton,
+        nivel,
+        conectado,
+    }
+}
+
+#[test]
+fn el_raton_vxe_va_primero_por_la_izquierda() {
+    let a = cascos("auriculares", 50, true);
+    let z = cascos("Zeta", 80, true);
+    let esperado = ["vxe:373B:1085", "bt:auriculares", "bt:Zeta"];
+    // Da igual en qué orden lleguen las lecturas ni que su nombre vaya detrás alfabéticamente.
+    assert_eq!(
+        ids(&componer(&[a.clone(), raton_vxe(40, true), z.clone()])),
+        esperado
+    );
+    assert_eq!(ids(&componer(&[z, a, raton_vxe(40, true)])), esperado);
+}
+
+#[test]
+fn un_raton_bluetooth_se_ordena_por_nombre_con_los_demas_bluetooth() {
+    let raton_bt = Lectura {
+        id: "bt:raton".into(),
+        nombre: "Mouse BT".into(),
+        tipo: TipoDispositivo::Raton,
+        nivel: 60,
+        conectado: true,
+    };
+    let modelo = componer(&[
+        cascos("Zeta", 80, true),
+        raton_bt,
+        cascos("auriculares", 50, true),
+    ]);
+    assert_eq!(ids(&modelo), ["bt:auriculares", "bt:raton", "bt:Zeta"]);
+}
+
+#[test]
+fn el_raton_vxe_desconectado_no_aparece() {
+    let modelo = componer(&[raton_vxe(40, false), cascos("1MORE", 80, true)]);
+    assert_eq!(ids(&modelo), ["bt:1MORE"]);
+}
