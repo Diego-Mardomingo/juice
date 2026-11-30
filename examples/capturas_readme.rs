@@ -156,6 +156,33 @@ fn main() {
         .expect("dibujar el icono");
     guardar(&carpeta, "jarra-256", &icono);
 
+    // Piezas del hero (`scripts/generar_hero.ps1`): el Widget a tamaño real y ampliado,
+    // dibujado a cada escala para que la ampliación salga nítida. No se versionan.
+    let carpeta_hero = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join("hero");
+    std::fs::create_dir_all(&carpeta_hero).expect("crear target/hero");
+    let modelo = ModeloWidget {
+        selector: componer_selector(Some(&audio(false)), &preferencias),
+        indicadores: ModeloIndicadores::Indicadores(lista.clone()),
+    };
+    for (escala, nombre) in [(1.0, "widget-1x"), (2.5, "widget-zoom")] {
+        let d = pintor
+            .dibujar_widget(
+                &modelo,
+                Tema::Oscuro,
+                escala,
+                (ALTO_BARRA * escala).round() as u32,
+                None,
+            )
+            .expect("dibujar el Widget del hero");
+        guardar(
+            &carpeta_hero,
+            nombre,
+            &sobre_fondo(&d.imagen, color_barra(Tema::Oscuro), 0),
+        );
+    }
+
     for (tema, sufijo) in [(Tema::Oscuro, "oscuro"), (Tema::Claro, "claro")] {
         let fondo = color_barra(tema);
         let margen = (16.0 * ESCALA) as u32;
