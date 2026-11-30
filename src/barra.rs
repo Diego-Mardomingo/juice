@@ -4,6 +4,11 @@
 //!
 //! Se presenta con `UpdateLayeredWindow` (alfa por píxel) a partir de una [`Imagen`]
 //! del Dibujo. Nunca se activa: hacer clic en ella no roba el foco.
+//!
+//! [`medir_entorno`] lee lo que decide dónde y cómo pintar (barra, bandeja, escala, tema);
+//! el Vigía compara medidas y el dueño recrea o repinta el Widget. Para enterarse al
+//! momento de que la bandeja crece o encoge, la Barra vigila sus movimientos y avisa al
+//! dueño con [`WM_JUICE_VIGILAR`].
 
 use std::cell::Cell;
 
@@ -19,21 +24,45 @@ use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWi
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
-    EVENT_SYSTEM_FOREGROUND, FindWindowExW, FindWindowW, GWLP_USERDATA, GetClientRect,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, HWND_TOP, IDC_ARROW, IsWindow,
-    LoadCursorW, MA_NOACTIVATE, PostMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, FindWindowExW, FindWindowW,
+    GWLP_USERDATA, GetClientRect, GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, HWND_TOP, IDC_ARROW, IsWindow, LoadCursorW, MA_NOACTIVATE,
+    OBJID_WINDOW, PostMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow,
     WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONUP, WM_MBUTTONUP,
     WM_MOUSEACTIVATE, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Error, Result, w};
 
 use crate::dibujo::{Imagen, Tema};
+use crate::vigia::Entorno;
 
 /// Mensaje que la ventana del Widget envía a su dueño al hacer clic derecho.
 /// `wparam` lleva el HWND que estaba en primer plano antes del clic (o 0).
 pub const WM_JUICE_MENU: u32 = WM_APP + 1;
+
+/// Mensaje que pide al dueño volver a medir el entorno (la bandeja se ha movido, ha
+/// cambiado el tema…). Se envía con [`pedir_vigilancia`].
+pub const WM_JUICE_VIGILAR: u32 = WM_APP + 3;
+
+/// Encola [`WM_JUICE_VIGILAR`] para `dueno`, salvo que ya haya uno pendiente: la bandeja
+/// se mueve en cada fotograma al auto-ocultarse y basta con una medida.
+/// El dueño llama a [`vigilancia_atendida`] al atenderlo.
+pub fn pedir_vigilancia(dueno: HWND) {
+    if !VIGILANCIA_PENDIENTE.replace(true) {
+        unsafe {
+            if PostMessageW(Some(dueno), WM_JUICE_VIGILAR, WPARAM(0), LPARAM(0)).is_err() {
+                VIGILANCIA_PENDIENTE.set(false);
+            }
+        }
+    }
+}
+
+/// Marca como atendida la vigilancia pedida con [`pedir_vigilancia`].
+pub fn vigilancia_atendida() {
+    VIGILANCIA_PENDIENTE.set(false);
+}
 
 const CLASE: windows::core::PCWSTR = w!("juice.widget");
 
@@ -44,14 +73,19 @@ pub struct Barra {
     /// `Shell_TrayWnd`, la barra de tareas que la contiene.
     barra_tareas: HWND,
     vigia_primer_plano: HWINEVENTHOOK,
+    /// Movimientos de las ventanas de la barra (para seguir a la bandeja).
+    vigia_bandeja: HWINEVENTHOOK,
 }
 
 impl Barra {
     /// Crea la ventana del Widget dentro de la barra del monitor principal.
-    /// `dueno` recibe [`WM_JUICE_MENU`] en el clic derecho.
+    /// `dueno` recibe [`WM_JUICE_MENU`] en el clic derecho y [`WM_JUICE_VIGILAR`] cuando
+    /// la bandeja se mueve.
     pub fn crear(dueno: HWND) -> Result<Self> {
         unsafe {
             let barra_tareas = FindWindowW(w!("Shell_TrayWnd"), None)?;
+            let bandeja = FindWindowExW(Some(barra_tareas), None, w!("TrayNotifyWnd"), None)
+                .unwrap_or_default();
             let instancia = GetModuleHandleW(None)?;
             let clase = WNDCLASSEXW {
                 cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -66,7 +100,7 @@ impl Barra {
             RegisterClassExW(&clase);
 
             let widget = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
                 CLASE,
                 w!("juice"),
                 WS_CHILD | WS_CLIPSIBLINGS,
@@ -92,32 +126,44 @@ impl Barra {
                 0,
                 WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
             );
+            // Solo los movimientos del hilo de Explorer que lleva la barra: pocos eventos.
+            DUENO.set(dueno);
+            BANDEJA.set(bandeja);
+            let mut proceso = 0;
+            let hilo = GetWindowThreadProcessId(barra_tareas, Some(&mut proceso));
+            let vigia_bandeja = SetWinEventHook(
+                EVENT_OBJECT_LOCATIONCHANGE,
+                EVENT_OBJECT_LOCATIONCHANGE,
+                None,
+                Some(al_moverse_la_bandeja),
+                proceso,
+                hilo,
+                WINEVENT_OUTOFCONTEXT,
+            );
             Ok(Self {
                 widget,
                 barra_tareas,
                 vigia_primer_plano,
+                vigia_bandeja,
             })
         }
     }
 
-    /// Escala DPI del monitor donde está el Widget (1.0 = 100 %).
-    pub fn escala(&self) -> f32 {
-        unsafe { GetDpiForWindow(self.widget) as f32 / 96.0 }
-    }
-
-    /// Alto de la barra en píxeles: el Widget ocupa todo el alto.
-    pub fn alto(&self) -> Result<u32> {
-        let mut rc = RECT::default();
-        unsafe { GetClientRect(self.barra_tareas, &mut rc)? };
-        Ok((rc.bottom - rc.top).max(1) as u32)
+    /// La barra de tareas en la que vive el Widget (como en [`Entorno::barra_tareas`]),
+    /// o `None` si su ventana ya no existe (Explorer la destruye al cerrarse).
+    pub fn barra_de_tareas(&self) -> Option<usize> {
+        unsafe {
+            let vivo = IsWindow(Some(self.widget)).as_bool()
+                && GetParent(self.widget).is_ok_and(|padre| padre == self.barra_tareas);
+            vivo.then_some(self.barra_tareas.0 as usize)
+        }
     }
 
     /// Coloca el Widget pegado a la izquierda de la bandeja y le pone la imagen.
-    pub fn presentar(&self, imagen: &Imagen) -> Result<()> {
+    pub fn presentar(&self, imagen: &Imagen, entorno: &Entorno) -> Result<()> {
         unsafe {
-            let x = self.borde_izquierdo_bandeja()? - imagen.ancho as i32;
-            let alto_barra = self.alto()? as i32;
-            let y = (alto_barra - imagen.alto as i32) / 2;
+            let x = entorno.borde_bandeja - imagen.ancho as i32;
+            let y = (entorno.alto_barra as i32 - imagen.alto as i32) / 2;
             SetWindowPos(
                 self.widget,
                 Some(HWND_TOP),
@@ -130,31 +176,43 @@ impl Barra {
             pintar_capa(self.widget, imagen)
         }
     }
-
-    /// X del borde izquierdo de la bandeja, en coordenadas de cliente de la barra.
-    fn borde_izquierdo_bandeja(&self) -> Result<i32> {
-        unsafe {
-            let bandeja = FindWindowExW(Some(self.barra_tareas), None, w!("TrayNotifyWnd"), None)?;
-            let mut rc = RECT::default();
-            GetWindowRect(bandeja, &mut rc)?;
-            let mut esquina = [POINT {
-                x: rc.left,
-                y: rc.top,
-            }];
-            MapWindowPoints(None, Some(self.barra_tareas), &mut esquina);
-            Ok(esquina[0].x)
-        }
-    }
 }
 
 impl Drop for Barra {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.widget);
-            if !self.vigia_primer_plano.is_invalid() {
-                let _ = UnhookWinEvent(self.vigia_primer_plano);
+            for vigia in [self.vigia_primer_plano, self.vigia_bandeja] {
+                if !vigia.is_invalid() {
+                    let _ = UnhookWinEvent(vigia);
+                }
             }
         }
+    }
+}
+
+/// Mide el entorno de la barra de tareas del monitor principal. `None` si la barra o la
+/// bandeja no están (Explorer cerrado o arrancando).
+pub fn medir_entorno() -> Option<Entorno> {
+    unsafe {
+        let barra_tareas = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+        let bandeja = FindWindowExW(Some(barra_tareas), None, w!("TrayNotifyWnd"), None).ok()?;
+        let mut rc = RECT::default();
+        GetWindowRect(bandeja, &mut rc).ok()?;
+        let mut esquina = [POINT {
+            x: rc.left,
+            y: rc.top,
+        }];
+        MapWindowPoints(None, Some(barra_tareas), &mut esquina);
+        let mut cliente = RECT::default();
+        GetClientRect(barra_tareas, &mut cliente).ok()?;
+        Some(Entorno {
+            barra_tareas: barra_tareas.0 as usize,
+            borde_bandeja: esquina[0].x,
+            alto_barra: (cliente.bottom - cliente.top).max(1) as u32,
+            dpi: GetDpiForWindow(barra_tareas).max(96),
+            tema: tema_de_la_barra(),
+        })
     }
 }
 
@@ -247,6 +305,26 @@ unsafe fn pintar_capa(hwnd: HWND, imagen: &Imagen) -> Result<()> {
 thread_local! {
     /// Última ventana de otro proceso que ha estado en primer plano.
     static PRIMER_PLANO_PREVIO: Cell<HWND> = Cell::new(HWND::default());
+    /// `TrayNotifyWnd` de la barra actual, cuyos movimientos se vigilan.
+    static BANDEJA: Cell<HWND> = Cell::new(HWND::default());
+    /// Dueño del Widget, al que se pide vigilar cuando se mueve la bandeja.
+    static DUENO: Cell<HWND> = Cell::new(HWND::default());
+    /// Hay un [`WM_JUICE_VIGILAR`] encolado sin atender.
+    static VIGILANCIA_PENDIENTE: Cell<bool> = const { Cell::new(false) };
+}
+
+unsafe extern "system" fn al_moverse_la_bandeja(
+    _hook: HWINEVENTHOOK,
+    _evento: u32,
+    hwnd: HWND,
+    objeto: i32,
+    _hijo: i32,
+    _hilo: u32,
+    _tiempo: u32,
+) {
+    if objeto == OBJID_WINDOW.0 && !hwnd.is_invalid() && hwnd == BANDEJA.get() {
+        pedir_vigilancia(DUENO.get());
+    }
 }
 
 unsafe extern "system" fn al_cambiar_primer_plano(

@@ -230,7 +230,7 @@ fn comprobar_instantanea(nombre: &str, img: &Imagen) {
 #[test]
 fn instantaneas_de_la_jarra() {
     for (tema, nombre_tema) in [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")] {
-        for (escala, nombre_escala) in [(1.0, "100"), (1.5, "150")] {
+        for (escala, nombre_escala) in [(1.0, "100"), (1.25, "125"), (1.5, "150")] {
             let img = dibujar(&ModeloWidget::Jarra, tema, escala);
             comprobar_instantanea(&format!("jarra-{nombre_tema}-{nombre_escala}"), &img);
         }
@@ -249,7 +249,7 @@ fn instantaneas_de_los_indicadores() {
         (TipoDispositivo::Cascos, 0, Tramo::Rojo),
     ]);
     for (tema, nombre_tema) in [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")] {
-        for (escala, nombre_escala) in [(1.0, "100"), (1.5, "150")] {
+        for (escala, nombre_escala) in [(1.0, "100"), (1.25, "125"), (1.5, "150")] {
             let img = dibujar(&modelo, tema, escala);
             comprobar_instantanea(&format!("indicadores-{nombre_tema}-{nombre_escala}"), &img);
         }

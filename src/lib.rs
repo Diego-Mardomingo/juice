@@ -8,3 +8,4 @@ pub mod dibujo;
 pub mod lector;
 pub mod nucleo;
 pub mod registro;
+pub mod vigia;

@@ -1,5 +1,9 @@
 //! Punto de entrada de juice: instancia única, ventana de control oculta y bucle de mensajes.
 //!
+//! La ventana de control vigila el entorno de la barra (cada segundo, al moverse la
+//! bandeja, al cambiar el tema, la escala o la resolución y cuando Explorer avisa con
+//! `TaskbarCreated`) y, según decida el Vigía, crea o repinta el Widget.
+//!
 //! - `juice.exe`: arranca juice (si ya está en marcha, no hace nada).
 //! - `juice.exe --salir`: pide al juice en marcha que se cierre limpiamente (lo usa el despliegue).
 
@@ -7,11 +11,14 @@
 
 use std::cell::{Cell, RefCell};
 
-use juice::barra::{Barra, WM_JUICE_MENU, tema_de_la_barra};
+use juice::barra::{
+    Barra, WM_JUICE_MENU, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia, vigilancia_atendida,
+};
 use juice::dibujo::Pintor;
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
 use juice::nucleo::{Lectura, componer};
 use juice::registro::registrar;
+use juice::vigia::{Accion, Entorno, decidir};
 use windows::Win32::Foundation::{
     ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -20,9 +27,10 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     DispatchMessageW, FindWindowW, GetCursorPos, GetForegroundWindow, GetMessageW, MF_SEPARATOR,
-    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, SetForegroundWindow,
-    TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WM_CLOSE, WM_DESTROY, WM_NULL, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
+    MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
+    SetForegroundWindow, SetTimer, TPM_BOTTOMALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON,
+    TrackPopupMenu, TranslateMessage, WM_CLOSE, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_NULL, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{PCWSTR, Result, w};
 
@@ -32,10 +40,23 @@ const MUTEX_INSTANCIA: PCWSTR = w!(r"Local\juice.instancia");
 const ID_SALIR: usize = 1;
 const ID_REFRESCAR: usize = 2;
 
+/// Temporizador de la vigilancia periódica de la barra.
+const TEMPORIZADOR_VIGIA: usize = 1;
+/// Cada cuánto se vigila la barra aunque nadie avise (Explorer no avisa de todo).
+const INTERVALO_VIGIA_MS: u32 = 1000;
+
 /// Estado del proceso, propiedad del hilo de UI.
 struct Juice {
+    /// Ventana de control: dueña del Widget.
+    control: HWND,
     pintor: Pintor,
+    /// El Widget en la barra (`None` si Explorer no está o no se pudo crear).
     barra: Option<Barra>,
+    /// Entorno con el que se pintó el Widget por última vez (`None`: hay que pintarlo).
+    entorno_pintado: Cell<Option<Entorno>>,
+    /// Último fallo al crear o pintar el Widget, para no repetirlo en el registro en cada
+    /// vigilancia.
+    ultimo_fallo: RefCell<Option<String>>,
     /// Hilo que lee los Dispositivos (`None` si no se pudo arrancar).
     lector: Option<Lector>,
     /// Últimas lecturas recibidas del Lector.
@@ -46,6 +67,8 @@ struct Juice {
 
 thread_local! {
     static JUICE: RefCell<Option<Juice>> = const { RefCell::new(None) };
+    /// Mensaje `TaskbarCreated`: Explorer lo difunde al (re)crear la barra.
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
 fn main() -> Result<()> {
@@ -61,27 +84,26 @@ fn main() -> Result<()> {
     }
 
     registrar(format!("juice {} arranca", env!("CARGO_PKG_VERSION")));
+    TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     let control = crear_ventana_control()?;
     let pintor = Pintor::nuevo()?;
-    // Si la barra no está (Explorer arrancando), juice sigue vivo sin Widget.
-    let barra = match Barra::crear(control) {
-        Ok(barra) => Some(barra),
-        Err(e) => {
-            registrar(format!("barra: no se pudo crear el Widget: {e}"));
-            None
-        }
-    };
     let lector = Lector::arrancar(control);
     JUICE.with_borrow_mut(|j| {
         *j = Some(Juice {
+            control,
             pintor,
-            barra,
+            barra: None,
+            entorno_pintado: Cell::new(None),
+            ultimo_fallo: RefCell::new(None),
             lector,
             lecturas: Vec::new(),
             tamano_pintado: Cell::new(None),
         })
     });
-    redibujar();
+    // La primera vigilancia crea el Widget. Si la barra no está (Explorer arrancando),
+    // juice sigue vivo sin Widget hasta que aparezca.
+    vigilar();
+    unsafe { SetTimer(Some(control), TEMPORIZADOR_VIGIA, INTERVALO_VIGIA_MS, None) };
 
     let mut msg = MSG::default();
     unsafe {
@@ -135,15 +157,75 @@ fn resumen(lecturas: &[Lectura]) -> String {
         .join(", ")
 }
 
-/// Vuelve a componer el modelo y pintarlo en la barra.
+/// Mide el entorno de la barra y aplica lo que decida el Vigía.
+///
+/// Solo se llama desde mensajes encolados (temporizador, [`WM_JUICE_VIGILAR`]), nunca desde
+/// un mensaje enviado: así no puede entrar mientras otra función tiene `JUICE` prestado.
+/// Crear y destruir la ventana del Widget se hace sin préstamos activos.
+fn vigilar() {
+    let actual = medir_entorno();
+    let Some((accion, control)) = JUICE.with_borrow(|j| {
+        let juice = j.as_ref()?;
+        let pintado = juice.entorno_pintado.get();
+        let widget_en = juice.barra.as_ref().and_then(Barra::barra_de_tareas);
+        Some((
+            decidir(pintado.as_ref(), actual.as_ref(), widget_en),
+            juice.control,
+        ))
+    }) else {
+        return;
+    };
+    match accion {
+        Accion::Nada => {}
+        Accion::Repintar => redibujar(),
+        Accion::Crear => {
+            // La Barra vieja (si la hay) se suelta fuera del préstamo.
+            let vieja = JUICE.with_borrow_mut(|j| {
+                let juice = j.as_mut()?;
+                juice.entorno_pintado.set(None);
+                juice.barra.take()
+            });
+            drop(vieja);
+            match Barra::crear(control) {
+                Ok(barra) => {
+                    registrar("barra: Widget creado en la barra de tareas");
+                    JUICE.with_borrow_mut(|j| {
+                        if let Some(juice) = j {
+                            juice.barra = Some(barra);
+                        }
+                    });
+                    redibujar();
+                }
+                Err(e) => registrar_fallo(format!("no se pudo crear el Widget: {e}")),
+            }
+        }
+    }
+}
+
+/// Registra un fallo de la barra, salvo que sea el mismo que el anterior (la vigilancia
+/// lo reintenta cada segundo).
+fn registrar_fallo(fallo: String) {
+    JUICE.with_borrow(|j| {
+        let Some(juice) = j else { return };
+        if juice.ultimo_fallo.borrow().as_deref() != Some(fallo.as_str()) {
+            registrar(format!("barra: {fallo}"));
+            juice.ultimo_fallo.replace(Some(fallo));
+        }
+    });
+}
+
+/// Vuelve a componer el modelo y pintarlo en la barra con el entorno actual.
 ///
 /// Solo toma prestado `JUICE` para leer: presentar en la barra envía mensajes de ventana
 /// que podrían volver a entrar en el procedimiento de control.
 fn redibujar() {
+    let mut fallo = None;
     JUICE.with_borrow(|j| {
         let Some(Juice {
             pintor,
             barra: Some(barra),
+            entorno_pintado,
+            ultimo_fallo,
             lecturas,
             tamano_pintado,
             ..
@@ -152,26 +234,42 @@ fn redibujar() {
             return;
         };
         let modelo = componer(lecturas);
-        let tema = tema_de_la_barra();
-        let escala = barra.escala();
-        let resultado = barra.alto().and_then(|alto| {
-            let imagen = pintor.dibujar_widget(&modelo, tema, escala, alto)?;
-            barra.presentar(&imagen)?;
-            Ok(imagen)
-        });
+        let resultado = medir_entorno()
+            .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
+            .and_then(|entorno| {
+                let imagen = pintor
+                    .dibujar_widget(&modelo, entorno.tema, entorno.escala(), entorno.alto_barra)
+                    .and_then(|imagen| barra.presentar(&imagen, &entorno).map(|()| imagen))
+                    .map_err(|e| e.to_string())?;
+                Ok((entorno, imagen))
+            });
         match resultado {
-            Ok(imagen) => {
+            Ok((entorno, imagen)) => {
+                ultimo_fallo.replace(None);
+                let cambio_entorno = entorno_pintado.replace(Some(entorno)) != Some(entorno);
                 let tamano = (imagen.ancho, imagen.alto);
-                if tamano_pintado.replace(Some(tamano)) != Some(tamano) {
+                let cambio_tamano = tamano_pintado.replace(Some(tamano)) != Some(tamano);
+                if cambio_entorno || cambio_tamano {
                     registrar(format!(
-                        "barra: Widget {}×{} px, escala {escala}, tema {tema:?}",
-                        imagen.ancho, imagen.alto
+                        "barra: Widget {}×{} px a la izquierda de x={}, escala {} %, tema {:?}",
+                        imagen.ancho,
+                        imagen.alto,
+                        entorno.borde_bandeja,
+                        entorno.dpi * 100 / 96,
+                        entorno.tema
                     ));
                 }
             }
-            Err(e) => registrar(format!("barra: no se pudo pintar el Widget: {e}")),
+            Err(e) => {
+                // Se reintenta en la siguiente vigilancia.
+                entorno_pintado.set(None);
+                fallo = Some(format!("no se pudo pintar el Widget: {e}"));
+            }
         }
     });
+    if let Some(fallo) = fallo {
+        registrar_fallo(fallo);
+    }
 }
 
 /// Ventana oculta de nivel superior: recibe los mensajes del Widget, es la dueña de los
@@ -267,6 +365,26 @@ unsafe extern "system" fn procedimiento_control(
             }
             WM_JUICE_LECTURAS => {
                 al_llegar_lecturas();
+                LRESULT(0)
+            }
+            WM_TIMER if wparam.0 == TEMPORIZADOR_VIGIA => {
+                vigilar();
+                LRESULT(0)
+            }
+            WM_JUICE_VIGILAR => {
+                vigilancia_atendida();
+                vigilar();
+                LRESULT(0)
+            }
+            // Tema, escala, resolución o barra nueva. Son mensajes enviados (pueden llegar
+            // en mitad de otra llamada): se encola la vigilancia en vez de hacerla aquí.
+            WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                pedir_vigilancia(hwnd);
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
+            _ if msg != 0 && msg == TASKBAR_CREATED.get() => {
+                registrar("barra: Explorer ha creado la barra de tareas");
+                pedir_vigilancia(hwnd);
                 LRESULT(0)
             }
             WM_CLOSE => {
