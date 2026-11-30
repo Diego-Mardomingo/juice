@@ -237,9 +237,13 @@ fn redibujar() {
         let resultado = medir_entorno()
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
             .and_then(|entorno| {
+                let textos = modelo.textos_emergentes();
                 let imagen = pintor
                     .dibujar_widget(&modelo, entorno.tema, entorno.escala(), entorno.alto_barra)
-                    .and_then(|imagen| barra.presentar(&imagen, &entorno).map(|()| imagen))
+                    .and_then(|dibujado| {
+                        barra.presentar(&dibujado, &textos, &entorno)?;
+                        Ok(dibujado.imagen)
+                    })
                     .map_err(|e| e.to_string())?;
                 Ok((entorno, imagen))
             });

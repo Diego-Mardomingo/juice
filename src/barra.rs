@@ -2,15 +2,17 @@
 //! principal y anclada a la izquierda de la bandeja (`TrayNotifyWnd`). Windows 11 no tiene
 //! API pública para esto: es una técnica no documentada que una actualización puede romper.
 //!
-//! Se presenta con `UpdateLayeredWindow` (alfa por píxel) a partir de una [`Imagen`]
-//! del Dibujo. Nunca se activa: hacer clic en ella no roba el foco.
+//! Se presenta con `UpdateLayeredWindow` (alfa por píxel) a partir de lo que pinta el
+//! Dibujo. Nunca se activa: hacer clic en ella no roba el foco. Cada zona del Widget (un
+//! Indicador o la jarra) tiene su texto emergente en un tooltip nativo.
 //!
 //! [`medir_entorno`] lee lo que decide dónde y cómo pintar (barra, bandeja, escala, tema);
 //! el Vigía compara medidas y el dueño recrea o repinta el Widget. Para enterarse al
 //! momento de que la bandeja crece o encoge, la Barra vigila sus movimientos y avisa al
 //! dueño con [`WM_JUICE_VIGILAR`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::ops::Range;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -21,25 +23,32 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
+use windows::Win32::UI::Controls::{
+    ICC_BAR_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, NMHDR, TOOLTIPS_CLASSW,
+    TTF_SUBCLASS, TTM_ADDTOOLW, TTM_DELTOOLW, TTM_NEWTOOLRECTW, TTM_UPDATETIPTEXTW, TTN_SHOW,
+    TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW, DestroyWindow,
     EVENT_OBJECT_LOCATIONCHANGE, EVENT_SYSTEM_FOREGROUND, FindWindowExW, FindWindowW,
     GWLP_USERDATA, GetClientRect, GetForegroundWindow, GetParent, GetWindowLongPtrW, GetWindowRect,
     GetWindowThreadProcessId, HWND_TOP, IDC_ARROW, IsWindow, LoadCursorW, MA_NOACTIVATE,
-    OBJID_WINDOW, PostMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ULW_ALPHA, UpdateLayeredWindow,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONUP, WM_MBUTTONUP,
-    WM_MOUSEACTIVATE, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
+    OBJID_WINDOW, PostMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ULW_ALPHA,
+    UpdateLayeredWindow, WINDOW_STYLE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP,
+    WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_NOTIFY, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{Error, Result, w};
+use windows::core::{Error, PWSTR, Result, w};
 
-use crate::dibujo::{Imagen, Tema};
+use crate::dibujo::{Dibujado, Imagen, Tema, zona_en};
 use crate::vigia::Entorno;
 
 /// Mensaje que la ventana del Widget envía a su dueño al hacer clic derecho.
-/// `wparam` lleva el HWND que estaba en primer plano antes del clic (o 0).
+/// `wparam` lleva el HWND que estaba en primer plano antes del clic (o 0); `lparam`, la
+/// zona del Widget bajo el puntero (índice en [`Dibujado::zonas`]) o -1 si no hay ninguna.
 pub const WM_JUICE_MENU: u32 = WM_APP + 1;
 
 /// Mensaje que pide al dueño volver a medir el entorno (la bandeja se ha movido, ha
@@ -75,6 +84,11 @@ pub struct Barra {
     vigia_primer_plano: HWINEVENTHOOK,
     /// Movimientos de las ventanas de la barra (para seguir a la bandeja).
     vigia_bandeja: HWINEVENTHOOK,
+    /// Tooltip nativo con una herramienta por zona del Widget (inválido si no se pudo crear).
+    tooltip: HWND,
+    /// Herramientas que tiene ahora el tooltip: rectángulo de la zona (en coordenadas de
+    /// cliente del Widget) y su texto; la herramienta `i` es la zona `i`.
+    herramientas: RefCell<Vec<(RECT, String)>>,
 }
 
 impl Barra {
@@ -140,11 +154,34 @@ impl Barra {
                 hilo,
                 WINEVENT_OUTOFCONTEXT,
             );
+            // Popup propiedad del dueño (no de la barra: es de otro proceso), por encima de
+            // la barra y visible aunque juice no esté en primer plano.
+            let _ = InitCommonControlsEx(&INITCOMMONCONTROLSEX {
+                dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
+                dwICC: ICC_BAR_CLASSES,
+            });
+            let tooltip = CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                TOOLTIPS_CLASSW,
+                None,
+                WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                CW_USEDEFAULT,
+                Some(dueno),
+                None,
+                Some(instancia.into()),
+                None,
+            )
+            .unwrap_or_default();
             Ok(Self {
                 widget,
                 barra_tareas,
                 vigia_primer_plano,
                 vigia_bandeja,
+                tooltip,
+                herramientas: RefCell::new(Vec::new()),
             })
         }
     }
@@ -159,8 +196,15 @@ impl Barra {
         }
     }
 
-    /// Coloca el Widget pegado a la izquierda de la bandeja y le pone la imagen.
-    pub fn presentar(&self, imagen: &Imagen, entorno: &Entorno) -> Result<()> {
+    /// Coloca el Widget pegado a la izquierda de la bandeja, le pone la imagen y da a
+    /// cada zona su texto emergente (`textos[i]` para `dibujado.zonas[i]`).
+    pub fn presentar(
+        &self,
+        dibujado: &Dibujado,
+        textos: &[String],
+        entorno: &Entorno,
+    ) -> Result<()> {
+        let imagen = &dibujado.imagen;
         unsafe {
             let x = entorno.borde_bandeja - imagen.ancho as i32;
             let y = (entorno.alto_barra as i32 - imagen.alto as i32) / 2;
@@ -173,8 +217,71 @@ impl Barra {
                 imagen.alto as i32,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
             )?;
-            pintar_capa(self.widget, imagen)
+            pintar_capa(self.widget, imagen)?;
         }
+        debug_assert_eq!(dibujado.zonas.len(), textos.len(), "un texto por zona");
+        ZONAS.replace(dibujado.zonas.clone());
+        self.poner_textos(&dibujado.zonas, imagen.alto, textos);
+        Ok(())
+    }
+
+    /// Sincroniza las herramientas del tooltip con las zonas y sus textos. Solo cambia lo
+    /// que ha cambiado: si el tooltip está a la vista, su texto se actualiza en el sitio.
+    fn poner_textos(&self, zonas: &[Range<u32>], alto: u32, textos: &[String]) {
+        if self.tooltip.is_invalid() {
+            return;
+        }
+        let nuevos: Vec<(RECT, String)> = zonas
+            .iter()
+            .zip(textos)
+            .map(|(zona, texto)| {
+                let rect = RECT {
+                    left: zona.start as i32,
+                    top: 0,
+                    right: zona.end as i32,
+                    bottom: alto as i32,
+                };
+                (rect, texto.clone())
+            })
+            .collect();
+        let enviar = |mensaje: u32, id: usize, rect: RECT, texto: &str| {
+            let mut texto: Vec<u16> = texto.encode_utf16().chain([0]).collect();
+            let herramienta = TTTOOLINFOW {
+                cbSize: size_of::<TTTOOLINFOW>() as u32,
+                uFlags: TTF_SUBCLASS,
+                hwnd: self.widget,
+                uId: id,
+                rect,
+                lpszText: PWSTR(texto.as_mut_ptr()),
+                ..Default::default()
+            };
+            unsafe {
+                SendMessageW(
+                    self.tooltip,
+                    mensaje,
+                    None,
+                    Some(LPARAM(&herramienta as *const _ as isize)),
+                );
+            }
+        };
+        let mut actuales = self.herramientas.borrow_mut();
+        for (id, (rect, texto)) in nuevos.iter().enumerate() {
+            match actuales.get(id) {
+                None => enviar(TTM_ADDTOOLW, id, *rect, texto),
+                Some((rect_actual, texto_actual)) => {
+                    if rect_actual != rect {
+                        enviar(TTM_NEWTOOLRECTW, id, *rect, "");
+                    }
+                    if texto_actual != texto {
+                        enviar(TTM_UPDATETIPTEXTW, id, *rect, texto);
+                    }
+                }
+            }
+        }
+        for id in nuevos.len()..actuales.len() {
+            enviar(TTM_DELTOOLW, id, RECT::default(), "");
+        }
+        *actuales = nuevos;
     }
 }
 
@@ -182,6 +289,10 @@ impl Drop for Barra {
     fn drop(&mut self) {
         unsafe {
             let _ = DestroyWindow(self.widget);
+            if !self.tooltip.is_invalid() {
+                let _ = DestroyWindow(self.tooltip);
+            }
+            ZONAS.take();
             for vigia in [self.vigia_primer_plano, self.vigia_bandeja] {
                 if !vigia.is_invalid() {
                     let _ = UnhookWinEvent(vigia);
@@ -309,6 +420,8 @@ thread_local! {
     static BANDEJA: Cell<HWND> = Cell::new(HWND::default());
     /// Dueño del Widget, al que se pide vigilar cuando se mueve la bandeja.
     static DUENO: Cell<HWND> = Cell::new(HWND::default());
+    /// Zonas del Widget presentado, para saber qué hay bajo el puntero al hacer clic.
+    static ZONAS: RefCell<Vec<Range<u32>>> = const { RefCell::new(Vec::new()) };
     /// Hay un [`WM_JUICE_VIGILAR`] encolado sin atender.
     static VIGILANCIA_PENDIENTE: Cell<bool> = const { Cell::new(false) };
 }
@@ -358,20 +471,75 @@ unsafe extern "system" fn procedimiento(
                 devolver_el_foco();
                 LRESULT(0)
             }
+            // El tooltip va a aparecer: se coloca encima de la barra, como los de Windows.
+            WM_NOTIFY => {
+                let aviso = &*(lparam.0 as *const NMHDR);
+                if aviso.code == TTN_SHOW {
+                    colocar_tooltip(hwnd, aviso.hwndFrom, aviso.idFrom);
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wparam, lparam)
+            }
             WM_RBUTTONUP => {
                 // El dueño abre el menú y después devuelve el foco a esta ventana.
                 let dueno = GetWindowLongPtrW(hwnd, GWLP_USERDATA);
                 let previa = PRIMER_PLANO_PREVIO.get();
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let zona = ZONAS.with_borrow(|zonas| zona_en(zonas, x));
                 let _ = PostMessageW(
                     Some(HWND(dueno as *mut _)),
                     WM_JUICE_MENU,
                     WPARAM(previa.0 as usize),
-                    LPARAM(0),
+                    LPARAM(zona.map_or(-1, |i| i as isize)),
                 );
                 LRESULT(0)
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
+    }
+}
+
+/// Separación entre el tooltip y el borde superior de la barra, en DIP.
+const SEPARACION_TOOLTIP: i32 = 8;
+
+/// Coloca el `tooltip` encima de la barra de tareas, centrado sobre la zona `zona` del
+/// `widget` y sin salirse por los lados de la barra.
+fn colocar_tooltip(widget: HWND, tooltip: HWND, zona: usize) {
+    unsafe {
+        let (mut rect_widget, mut rect_tooltip, mut rect_barra) = Default::default();
+        let Ok(barra) = GetParent(widget) else { return };
+        if GetWindowRect(widget, &mut rect_widget).is_err()
+            || GetWindowRect(tooltip, &mut rect_tooltip).is_err()
+            || GetWindowRect(barra, &mut rect_barra).is_err()
+        {
+            return;
+        }
+        let Some(centro) = ZONAS.with_borrow(|zonas| {
+            zonas
+                .get(zona)
+                .map(|z| rect_widget.left + ((z.start + z.end) / 2) as i32)
+        }) else {
+            return;
+        };
+        let RECT {
+            left: izquierda,
+            right: derecha,
+            ..
+        } = rect_barra;
+        let ancho = rect_tooltip.right - rect_tooltip.left;
+        let alto = rect_tooltip.bottom - rect_tooltip.top;
+        let separacion = SEPARACION_TOOLTIP * GetDpiForWindow(widget).max(96) as i32 / 96;
+        let x = (centro - ancho / 2).clamp(izquierda, (derecha - ancho).max(izquierda));
+        let y = rect_barra.top - alto - separacion;
+        let _ = SetWindowPos(
+            tooltip,
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER,
+        );
     }
 }
 

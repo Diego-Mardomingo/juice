@@ -1,5 +1,6 @@
 //! Dibujo: convierte el modelo del Widget en una imagen de 32 bits con alfa por píxel
-//! (Direct2D sobre un bitmap WIC). La misma función sirve para la barra, para el icono
+//! (Direct2D sobre un bitmap WIC) y en las zonas que ocupa cada Indicador en ella (para
+//! saber qué hay bajo el puntero). La misma función sirve para la barra, para el icono
 //! del `.exe` y para las pruebas de instantánea.
 //!
 //! Medidas en DIP (1 DIP = 1 px al 100 %); la `escala` las pasa a píxeles.
@@ -79,6 +80,23 @@ impl std::fmt::Debug for Imagen {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Imagen {}×{}", self.ancho, self.alto)
     }
+}
+
+/// El Widget dibujado: la imagen y dónde cae cada Indicador en ella.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dibujado {
+    pub imagen: Imagen,
+    /// Franjas de columnas (px) de cada zona, de izquierda a derecha: una por Indicador
+    /// (en el orden del modelo) o una sola para la jarra. Juntas cubren todo el ancho de
+    /// la imagen sin huecos: el borde entre dos Indicadores está en mitad de su separación.
+    pub zonas: Vec<std::ops::Range<u32>>,
+}
+
+/// Zona de `zonas` (como en [`Dibujado::zonas`]) bajo la columna `x` de la imagen
+/// (coordenadas de cliente del Widget), o `None` si `x` queda fuera.
+pub fn zona_en(zonas: &[std::ops::Range<u32>], x: i32) -> Option<usize> {
+    let x = u32::try_from(x).ok()?;
+    zonas.iter().position(|zona| zona.contains(&x))
 }
 
 // ---------- Medidas (DIP) ----------
@@ -184,14 +202,19 @@ impl Pintor {
         tema: Tema,
         escala: f32,
         alto: u32,
-    ) -> Result<Imagen> {
+    ) -> Result<Dibujado> {
         match modelo {
             ModeloWidget::Jarra => {
                 let ancho = ((2.0 * MARGEN + LADO_JARRA) * escala).ceil() as u32;
                 let lado_px = LADO_JARRA * escala;
                 let x = (MARGEN * escala).round();
                 let y = ((alto as f32 - lado_px) / 2.0).round();
-                self.pintar(ancho, alto, |rt| self.jarra(rt, x, y, lado_px, tema))
+                let imagen = self.pintar(ancho, alto, |rt| self.jarra(rt, x, y, lado_px, tema))?;
+                Ok(Dibujado {
+                    imagen,
+                    // Una sola zona (la jarra) que va de 0 a `ancho`.
+                    zonas: std::iter::once(0..ancho).collect(),
+                })
             }
             ModeloWidget::Indicadores(indicadores) => {
                 self.dibujar_indicadores(indicadores, tema, escala, alto)
@@ -207,7 +230,7 @@ impl Pintor {
         tema: Tema,
         escala: f32,
         alto: u32,
-    ) -> Result<Imagen> {
+    ) -> Result<Dibujado> {
         let centro = alto as f32 / 2.0;
         let unidad_pila = ANCHO_PILA / UNIDADES_PILA.0 * escala;
         let alto_pila = UNIDADES_PILA.1 * unidad_pila;
@@ -227,7 +250,12 @@ impl Pintor {
         let mut x = (MARGEN * escala).round();
         let mut fin = x;
         let mut colocados = Vec::with_capacity(indicadores.len());
-        for indicador in indicadores {
+        // Bordes entre zonas: en mitad de la separación entre dos Indicadores.
+        let mut bordes = Vec::with_capacity(indicadores.len().saturating_sub(1));
+        for (i, indicador) in indicadores.iter().enumerate() {
+            if i > 0 {
+                bordes.push(((fin + x) / 2.0).round() as u32);
+            }
             let icono_x = x;
             let pila_x = (x + (LADO_ICONO + SEPARACION_INTERNA) * escala).round();
             let texto_x = (pila_x + (ANCHO_PILA + SEPARACION_INTERNA) * escala).round();
@@ -247,8 +275,13 @@ impl Pintor {
             });
         }
         let ancho = (fin + MARGEN * escala).ceil() as u32;
+        let zonas = std::iter::once(0)
+            .chain(bordes.iter().copied())
+            .zip(bordes.iter().copied().chain(std::iter::once(ancho)))
+            .map(|(desde, hasta)| desde..hasta)
+            .collect();
 
-        self.pintar(ancho, alto, |rt| unsafe {
+        let imagen = self.pintar(ancho, alto, |rt| unsafe {
             let pila_y = (centro - alto_pila / 2.0).round();
             let color_texto = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
             let trazo = self.trazo_redondeado()?;
@@ -272,7 +305,8 @@ impl Pintor {
                 );
             }
             Ok(())
-        })
+        })?;
+        Ok(Dibujado { imagen, zonas })
     }
 
     /// Estilo de trazo con remates y uniones redondeados (jarra e iconos).

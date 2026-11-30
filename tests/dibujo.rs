@@ -8,17 +8,21 @@
 
 use std::path::PathBuf;
 
-use juice::dibujo::{Imagen, Pintor, Tema, codificar_png, decodificar_png};
+use juice::dibujo::{Dibujado, Imagen, Pintor, Tema, codificar_png, decodificar_png, zona_en};
 use juice::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
 
 const ALTO_BARRA_DIP: f32 = 48.0;
 
-fn dibujar(modelo: &ModeloWidget, tema: Tema, escala: f32) -> Imagen {
+fn dibujar_con_zonas(modelo: &ModeloWidget, tema: Tema, escala: f32) -> Dibujado {
     let pintor = Pintor::nuevo().expect("crear el Pintor");
     let alto = (ALTO_BARRA_DIP * escala).round() as u32;
     pintor
         .dibujar_widget(modelo, tema, escala, alto)
         .expect("dibujar")
+}
+
+fn dibujar(modelo: &ModeloWidget, tema: Tema, escala: f32) -> Imagen {
+    dibujar_con_zonas(modelo, tema, escala).imagen
 }
 
 /// Colores (r, g, b) de los píxeles totalmente opacos.
@@ -35,6 +39,10 @@ fn colores_opacos(img: &Imagen) -> Vec<(u8, u8, u8)> {
 const ZUMO: (u8, u8, u8) = (0xEF, 0x9F, 0x27);
 const TEXTO_OSCURO: (u8, u8, u8) = (0xF5, 0xF5, 0xF5);
 const TEXTO_CLARO: (u8, u8, u8) = (0x1A, 0x1A, 0x1A);
+// Colores de la tabla de Tramos de DESIGN.md.
+const ESMERALDA: (u8, u8, u8) = (0x10, 0xB9, 0x81);
+const AMARILLO: (u8, u8, u8) = (0xD4, 0xC1, 0x3A);
+const NARANJA: (u8, u8, u8) = (0xF9, 0x73, 0x16);
 
 #[test]
 fn la_jarra_ocupa_el_alto_de_la_barra() {
@@ -81,6 +89,7 @@ fn indicador(tipo: TipoDispositivo, nivel: u8, tramo: Tramo) -> Indicador {
         tipo,
         nivel,
         tramo,
+        texto: format!("Prueba · {nivel} %"),
     }
 }
 
@@ -97,11 +106,11 @@ fn indicadores(lista: &[(TipoDispositivo, u8, Tramo)]) -> ModeloWidget {
 fn la_pila_se_rellena_con_el_color_de_su_tramo() {
     // Colores de la tabla de Tramos de DESIGN.md.
     let casos = [
-        (90, Tramo::Esmeralda, (0x10, 0xB9, 0x81)),
+        (90, Tramo::Esmeralda, ESMERALDA),
         (70, Tramo::Lima, (0x84, 0xCC, 0x16)),
-        (55, Tramo::Amarillo, (0xD4, 0xC1, 0x3A)),
+        (55, Tramo::Amarillo, AMARILLO),
         (40, Tramo::Ambar, (0xF5, 0x9E, 0x0B)),
-        (25, Tramo::Naranja, (0xF9, 0x73, 0x16)),
+        (25, Tramo::Naranja, NARANJA),
         (10, Tramo::Rojo, (0xEF, 0x44, 0x44)),
     ];
     for (nivel, tramo, color) in casos {
@@ -183,6 +192,87 @@ fn png_ida_y_vuelta_conserva_la_imagen() {
     let img = dibujar(&ModeloWidget::Jarra, Tema::Claro, 1.25);
     let vuelta = decodificar_png(&codificar_png(&img).unwrap()).unwrap();
     assert_eq!(vuelta, img);
+}
+
+// ---------- Zonas (sobre qué Indicador está el puntero) ----------
+
+const ESCALAS: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+/// Columnas de la imagen con algún píxel opaco de este color.
+fn columnas_con(img: &Imagen, color: (u8, u8, u8)) -> Vec<u32> {
+    (0..img.ancho)
+        .filter(|&x| {
+            (0..img.alto).any(|y| {
+                let p = &img.pixeles[((y * img.ancho + x) * 4) as usize..][..4];
+                p[3] == 255 && (p[2], p[1], p[0]) == color
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn la_jarra_es_una_sola_zona_que_ocupa_todo_el_widget() {
+    for escala in ESCALAS {
+        let d = dibujar_con_zonas(&ModeloWidget::Jarra, Tema::Oscuro, escala);
+        assert_eq!(d.zonas.len(), 1, "escala {escala}");
+        assert_eq!(d.zonas[0], 0..d.imagen.ancho, "escala {escala}");
+    }
+}
+
+#[test]
+fn hay_una_zona_por_indicador_y_juntas_cubren_el_widget_sin_huecos() {
+    let modelo = indicadores(&[
+        (TipoDispositivo::Raton, 100, Tramo::Esmeralda),
+        (TipoDispositivo::Cascos, 7, Tramo::Rojo),
+        (TipoDispositivo::Cascos, 55, Tramo::Amarillo),
+    ]);
+    for escala in ESCALAS {
+        let d = dibujar_con_zonas(&modelo, Tema::Oscuro, escala);
+        assert_eq!(d.zonas.len(), 3, "escala {escala}");
+        assert_eq!(d.zonas[0].start, 0, "escala {escala}");
+        assert_eq!(d.zonas[2].end, d.imagen.ancho, "escala {escala}");
+        for par in d.zonas.windows(2) {
+            assert_eq!(par[0].end, par[1].start, "escala {escala}: {:?}", d.zonas);
+        }
+    }
+}
+
+#[test]
+fn el_puntero_sobre_la_pila_de_un_indicador_cae_en_su_zona() {
+    // Cada Indicador con un Tramo distinto: su color dice dónde se ha pintado su Pila.
+    let casos = [
+        (TipoDispositivo::Raton, 100, Tramo::Esmeralda, ESMERALDA),
+        (TipoDispositivo::Cascos, 30, Tramo::Naranja, NARANJA),
+        (TipoDispositivo::Cascos, 55, Tramo::Amarillo, AMARILLO),
+    ];
+    let modelo = indicadores(&casos.map(|(tipo, nivel, tramo, _)| (tipo, nivel, tramo)));
+    for escala in ESCALAS {
+        let d = dibujar_con_zonas(&modelo, Tema::Claro, escala);
+        for (i, &(_, _, tramo, color)) in casos.iter().enumerate() {
+            let columnas = columnas_con(&d.imagen, color);
+            assert!(!columnas.is_empty(), "{tramo:?} no se ha pintado");
+            for x in columnas {
+                assert_eq!(
+                    zona_en(&d.zonas, x as i32),
+                    Some(i),
+                    "escala {escala}: x={x} del {tramo:?} fuera de su zona {:?}",
+                    d.zonas
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn fuera_del_widget_el_puntero_no_esta_sobre_ninguna_zona() {
+    let d = dibujar_con_zonas(
+        &indicadores(&[(TipoDispositivo::Cascos, 80, Tramo::Esmeralda)]),
+        Tema::Oscuro,
+        1.0,
+    );
+    assert_eq!(zona_en(&d.zonas, -1), None);
+    assert_eq!(zona_en(&d.zonas, d.imagen.ancho as i32), None);
+    assert_eq!(zona_en(&d.zonas, 0), Some(0));
 }
 
 // ---------- Instantáneas ----------

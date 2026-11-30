@@ -64,6 +64,8 @@ pub struct Indicador {
     pub tipo: TipoDispositivo,
     pub nivel: u8,
     pub tramo: Tramo,
+    /// Texto emergente al pasar el ratón: "Nombre · NN %".
+    pub texto: String,
 }
 
 /// Lo que el Widget tiene que pintar.
@@ -73,6 +75,22 @@ pub enum ModeloWidget {
     Jarra,
     /// Indicadores de izquierda a derecha.
     Indicadores(Vec<Indicador>),
+}
+
+/// Texto emergente de la jarra.
+pub const TEXTO_JARRA: &str = "Sin dispositivos conectados";
+
+impl ModeloWidget {
+    /// Texto emergente de cada zona del Widget, de izquierda a derecha: uno por
+    /// Indicador, o uno solo para la jarra.
+    pub fn textos_emergentes(&self) -> Vec<String> {
+        match self {
+            ModeloWidget::Jarra => vec![TEXTO_JARRA.to_string()],
+            ModeloWidget::Indicadores(indicadores) => {
+                indicadores.iter().map(|i| i.texto.clone()).collect()
+            }
+        }
+    }
 }
 
 /// Compone el modelo del Widget a partir de las lecturas del ciclo.
@@ -90,6 +108,7 @@ pub fn componer(lecturas: &[Lectura]) -> ModeloWidget {
                 tipo: l.tipo,
                 nivel,
                 tramo: Tramo::de(nivel),
+                texto: format!("{} · {nivel} %", l.nombre),
             }
         })
         .collect();

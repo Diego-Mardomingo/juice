@@ -27,6 +27,7 @@ fn un_dispositivo_conectado_aparece_como_indicador() {
             tipo: TipoDispositivo::Cascos,
             nivel: 80,
             tramo: Tramo::Esmeralda,
+            texto: "1MORE SonoFlow · 80 %".into(),
         }])
     );
 }
@@ -96,5 +97,25 @@ fn un_nivel_por_encima_de_100_se_muestra_como_100() {
     assert_eq!(
         (indicadores[0].nivel, indicadores[0].tramo),
         (100, Tramo::Esmeralda)
+    );
+}
+
+#[test]
+fn el_texto_emergente_de_un_indicador_es_nombre_y_nivel() {
+    let modelo = componer(&[
+        cascos("Pixel Buds", 5, true),
+        cascos("1MORE SonoFlow", 100, true),
+    ]);
+    assert_eq!(
+        modelo.textos_emergentes(),
+        ["1MORE SonoFlow · 100 %", "Pixel Buds · 5 %"]
+    );
+}
+
+#[test]
+fn el_texto_emergente_de_la_jarra_explica_que_no_hay_dispositivos() {
+    assert_eq!(
+        componer(&[]).textos_emergentes(),
+        ["Sin dispositivos conectados"]
     );
 }
