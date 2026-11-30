@@ -1,0 +1,32 @@
+name: Quiero que juice lea mi dispositivo
+description: Un ratón, unos cascos o un teclado cuya batería juice no enseña.
+labels: ["dispositivo"]
+body:
+  - type: input
+    id: modelo
+    attributes:
+      label: Marca y modelo
+    validations:
+      required: true
+  - type: dropdown
+    id: conexion
+    attributes:
+      label: ¿Cómo se conecta?
+      options:
+        - Bluetooth
+        - Receptor USB (2,4 GHz)
+        - Cable
+        - No lo sé
+    validations:
+      required: true
+  - type: textarea
+    id: donde
+    attributes:
+      label: ¿Dónde ves ahora su batería?
+      description: Configuración de Windows, la app del fabricante, un LED del propio dispositivo…
+  - type: input
+    id: vidpid
+    attributes:
+      label: VID y PID del receptor (si es USB)
+      description: Administrador de dispositivos → el receptor → Propiedades → Detalles → Id. de hardware.
+      placeholder: "VID_373B&PID_1085"

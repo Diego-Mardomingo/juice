@@ -1,0 +1,40 @@
+name: Algo no funciona
+description: juice falla, se ve mal o marca un nivel que no es.
+labels: ["fallo"]
+body:
+  - type: textarea
+    id: que
+    attributes:
+      label: ¿Qué pasa?
+      description: Qué esperabas ver y qué ves. Una captura de la barra ayuda mucho.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versión de juice
+      description: Propiedades del .exe → Detalles, o la etiqueta de la versión descargada.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Versión de Windows
+      description: Pulsa Win+R, escribe `winver` y copia la línea de la compilación.
+      placeholder: "Windows 11 24H2, compilación 26100.xxxx"
+    validations:
+      required: true
+  - type: input
+    id: dispositivo
+    attributes:
+      label: Dispositivo afectado
+      placeholder: "Ratón VXE R1, cascos Bluetooth…"
+  - type: textarea
+    id: registro
+    attributes:
+      label: Registro
+      description: |
+        Las últimas líneas de `%APPDATA%\juice\juice.log`. Revísalas antes de pegarlas:
+        llevan los nombres de tus dispositivos tal como los ve Windows.
+      render: text

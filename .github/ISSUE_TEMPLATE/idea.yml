@@ -1,0 +1,11 @@
+name: Idea o mejora
+description: Algo que juice podría hacer mejor.
+labels: ["idea"]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: ¿Qué te gustaría?
+      description: Cuéntalo desde el uso, no desde la solución. ¿Qué intentabas hacer?
+    validations:
+      required: true

@@ -4,6 +4,12 @@ version = "0.1.0"
 edition = "2024"
 description = "Nivel de batería de los dispositivos inalámbricos, dentro de la barra de tareas de Windows 11"
 license = "MIT"
+authors = ["Diego López Mardomingo"]
+repository = "https://github.com/Diego-Mardomingo/juice"
+readme = "README.md"
+keywords = ["battery", "taskbar", "windows", "bluetooth", "audio"]
+categories = ["os::windows-apis", "hardware-support"]
+publish = false
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"] }
