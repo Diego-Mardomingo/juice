@@ -12,6 +12,10 @@ pub enum Accion {
     /// Activar o desactivar "Iniciar con Windows".
     AlternarInicio,
     Salir,
+    /// Fijar el Dispositivo con esta identidad.
+    Fijar(String),
+    /// Dejar de fijarlo.
+    NoFijar(String),
     /// Ocultar el Dispositivo con esta identidad.
     Ocultar(String),
     /// Volver a mostrar el Dispositivo Oculto con esta identidad.
@@ -78,6 +82,8 @@ pub struct Cabecera {
     pub nombre: String,
     pub nivel: u8,
     pub tramo: Tramo,
+    /// Fijado desconectado: la Pila va en gris.
+    pub atenuado: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -181,6 +187,7 @@ impl Cabecera {
             nombre: indicador.nombre.clone(),
             nivel: indicador.nivel,
             tramo: indicador.tramo,
+            atenuado: indicador.atenuado,
         }
     }
 }
@@ -193,7 +200,25 @@ pub fn menu_de_indicador(
     inicio_activo: bool,
 ) -> Menu {
     let general = menu_general(preferencias, inicio_activo);
+    let fijado = preferencias
+        .dispositivos
+        .get(&indicador.id)
+        .is_some_and(|r| r.fijado);
+    let fijar = if fijado {
+        Opcion::nueva(
+            "No fijar",
+            IconoMenu::Fijar,
+            Accion::NoFijar(indicador.id.clone()),
+        )
+    } else {
+        Opcion::nueva(
+            "Fijar",
+            IconoMenu::Fijar,
+            Accion::Fijar(indicador.id.clone()),
+        )
+    };
     let mut elementos = vec![
+        Elemento::Opcion(fijar),
         Elemento::Opcion(Opcion::nueva(
             "Ocultar",
             IconoMenu::Ocultar,

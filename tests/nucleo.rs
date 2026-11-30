@@ -5,7 +5,7 @@ use juice::preferencias::Preferencias;
 
 /// Compone sin preferencias (nada Oculto ni Fijado).
 fn componer(lecturas: &[Lectura]) -> ModeloWidget {
-    juice::nucleo::componer(lecturas, &Preferencias::default())
+    juice::nucleo::componer(lecturas, &Preferencias::default(), 0)
 }
 
 fn cascos(nombre: &str, nivel: u8, conectado: bool) -> Lectura {
@@ -34,6 +34,8 @@ fn un_dispositivo_conectado_aparece_como_indicador() {
             tipo: TipoDispositivo::Cascos,
             nivel: 80,
             tramo: Tramo::Esmeralda,
+            atenuado: false,
+            hace: None,
             texto: "1MORE SonoFlow · 80 %".into(),
         }])
     );

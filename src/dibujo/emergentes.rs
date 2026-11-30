@@ -24,8 +24,8 @@ use windows::core::{Error, Result};
 use windows_numerics::Matrix3x2;
 
 use super::{
-    Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, punto, redondeado, rgba,
-    transformacion,
+    Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, color_relleno, punto, redondeado,
+    rgba, transformacion,
 };
 use crate::menu::{Elemento, IconoMenu, Menu};
 use crate::nucleo::{Indicador, TipoDispositivo};
@@ -193,22 +193,34 @@ impl Pintor {
         let borde = grosor_borde(s);
         match ficha {
             Ficha::Indicador(indicador) => {
-                let nombre = self.texto(
-                    &indicador.nombre,
-                    NOMBRE_FICHA * s,
-                    DWRITE_FONT_WEIGHT_NORMAL,
-                )?;
+                // Un Fijado desconectado dice que lo está y cuándo se leyó su Nivel.
+                let titulo = if indicador.atenuado {
+                    format!("{} · desconectado", indicador.nombre)
+                } else {
+                    indicador.nombre.clone()
+                };
+                let nombre = self.texto(&titulo, NOMBRE_FICHA * s, DWRITE_FONT_WEIGHT_NORMAL)?;
                 let nivel = self.texto(
                     &format!("{} %", indicador.nivel),
                     NIVEL_FICHA * s,
                     DWRITE_FONT_WEIGHT_BOLD,
                 )?;
+                let hace = match &indicador.hace {
+                    Some(hace) => {
+                        Some(self.texto(hace, NOMBRE_FICHA * s, DWRITE_FONT_WEIGHT_NORMAL)?)
+                    }
+                    None => None,
+                };
+                let separacion_hace = (8.0 * s).round();
+                let ancho_hace = hace
+                    .as_ref()
+                    .map_or(0.0, |h| separacion_hace + h.ancho.ceil());
                 let icono = (ICONO_FICHA * s).round();
                 let (ancho_pila, alto_pila) = medidas_pila(PILA_FICHA, s);
                 let alto_1 = icono.max(nombre.alto.round());
                 let alto_2 = alto_pila.max(nivel.alto.round());
                 let ancho_1 = icono + (6.0 * s).round() + nombre.ancho.ceil();
-                let ancho_2 = ancho_pila + (8.0 * s).round() + nivel.ancho.ceil();
+                let ancho_2 = ancho_pila + (8.0 * s).round() + nivel.ancho.ceil() + ancho_hace;
                 let contenido_x = borde + (izquierda * s).round();
                 let ancho = contenido_x + ancho_1.max(ancho_2) + (derecha * s).round() + borde;
                 let linea_1 = borde + (arriba * s).round();
@@ -244,17 +256,15 @@ impl Pintor {
                         y + ((alto_2 - alto_pila) / 2.0).round(),
                         ancho_pila / UNIDADES_PILA.0,
                         indicador.nivel,
-                        indicador.tramo,
+                        color_relleno(indicador.tramo, indicador.atenuado),
                         tema,
                     )?;
-                    escribir(
-                        rt,
-                        &nivel,
-                        x + ancho_pila + (8.0 * s).round(),
-                        y,
-                        alto_2,
-                        &texto,
-                    );
+                    let x_nivel = x + ancho_pila + (8.0 * s).round();
+                    escribir(rt, &nivel, x_nivel, y, alto_2, &texto);
+                    if let Some(hace) = &hace {
+                        let x_hace = x_nivel + nivel.ancho.ceil() + separacion_hace;
+                        escribir(rt, hace, x_hace, y, alto_2, &suave);
+                    }
                     Ok(())
                 })
             }
@@ -424,7 +434,7 @@ impl Pintor {
                     y + ((alto_linea - alto_pila) / 2.0).round(),
                     ancho_pila / UNIDADES_PILA.0,
                     c.nivel,
-                    c.tramo,
+                    color_relleno(c.tramo, c.atenuado),
                     tema,
                 )?;
             }

@@ -38,14 +38,14 @@ fn un_dispositivo_oculto_no_aparece_aunque_este_conectado() {
         cascos("bt:2", "Pixel Buds", true),
     ];
     let preferencias = ocultando(&lecturas, "bt:1");
-    assert_eq!(ids(&componer(&lecturas, &preferencias)), ["bt:2"]);
+    assert_eq!(ids(&componer(&lecturas, &preferencias, 0)), ["bt:2"]);
 }
 
 #[test]
 fn si_solo_quedan_ocultos_vuelve_la_jarra() {
     let lecturas = [cascos("bt:1", "1MORE SonoFlow", true)];
     let preferencias = ocultando(&lecturas, "bt:1");
-    assert_eq!(componer(&lecturas, &preferencias), ModeloWidget::Jarra);
+    assert_eq!(componer(&lecturas, &preferencias, 0), ModeloWidget::Jarra);
 }
 
 #[test]
@@ -57,7 +57,7 @@ fn mostrar_un_oculto_lo_devuelve_al_widget() {
         &Accion::Mostrar("bt:1".into()),
         &lecturas
     ));
-    assert_eq!(ids(&componer(&lecturas, &preferencias)), ["bt:1"]);
+    assert_eq!(ids(&componer(&lecturas, &preferencias, 0)), ["bt:1"]);
 }
 
 #[test]
@@ -65,7 +65,7 @@ fn el_oculto_se_reconoce_por_su_identidad_aunque_cambie_de_nombre() {
     let mut lecturas = vec![cascos("bt:1", "1MORE SonoFlow", true)];
     let preferencias = ocultando(&lecturas, "bt:1");
     lecturas[0].nombre = "Cascos renombrados".into();
-    assert_eq!(componer(&lecturas, &preferencias), ModeloWidget::Jarra);
+    assert_eq!(componer(&lecturas, &preferencias, 0), ModeloWidget::Jarra);
 }
 
 #[test]
@@ -153,10 +153,10 @@ fn el_menu_general_sigue_el_orden_de_la_ficha_de_diseno() {
 }
 
 #[test]
-fn el_menu_de_un_indicador_empieza_por_ocultar_y_sigue_con_el_menu_general() {
+fn el_menu_de_un_indicador_tiene_sus_opciones_y_sigue_con_el_menu_general() {
     let lecturas = [cascos("bt:1", "1MORE SonoFlow", true)];
     let preferencias = Preferencias::default();
-    let ModeloWidget::Indicadores(indicadores) = componer(&lecturas, &preferencias) else {
+    let ModeloWidget::Indicadores(indicadores) = componer(&lecturas, &preferencias, 0) else {
         panic!("sin Indicadores");
     };
     let menu = menu_de_indicador(&indicadores[0], &preferencias, false);
@@ -166,6 +166,7 @@ fn el_menu_de_un_indicador_empieza_por_ocultar_y_sigue_con_el_menu_general() {
     assert_eq!(
         textos(&menu),
         [
+            "Fijar",
             "Ocultar",
             "—",
             "Refrescar ahora",

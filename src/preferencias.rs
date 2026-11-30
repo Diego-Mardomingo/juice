@@ -42,12 +42,24 @@ pub struct Recuerdo {
     pub tipo: TipoDispositivo,
     /// El usuario no quiere verlo nunca en el Widget.
     pub oculto: bool,
+    /// El usuario quiere seguir viéndolo (atenuado) cuando se desconecta.
+    pub fijado: bool,
+    /// Último Nivel leído con el Dispositivo Conectado.
+    pub ultimo: Option<UltimoNivel>,
+}
+
+/// Un Nivel leído y cuándo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UltimoNivel {
+    pub nivel: u8,
+    /// Segundos Unix de la lectura.
+    pub momento: u64,
 }
 
 impl Recuerdo {
     /// Si queda algo que recordar (si no, el Dispositivo se puede olvidar).
     pub fn vale_la_pena(&self) -> bool {
-        self.oculto
+        self.oculto || self.fijado || self.ultimo.is_some()
     }
 }
 

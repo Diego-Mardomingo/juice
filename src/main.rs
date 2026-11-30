@@ -12,6 +12,7 @@
 #![windows_subsystem = "windows"]
 
 use std::cell::{Cell, RefCell};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use juice::barra::{
     Barra, WM_JUICE_MENU, WM_JUICE_RATON, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia,
@@ -24,7 +25,7 @@ use juice::emergente::{
 use juice::inicio::{Inicio, al_arrancar};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
 use juice::menu::{self, menu_de_indicador, menu_general};
-use juice::nucleo::{Lectura, ModeloWidget, aplicar, componer};
+use juice::nucleo::{Lectura, ModeloWidget, aplicar, componer, recordar_lecturas};
 use juice::preferencias::Preferencias;
 use juice::registro::registrar;
 use juice::vigia::{Accion, Entorno, decidir};
@@ -82,8 +83,10 @@ struct Juice {
     menu_en: Cell<Option<usize>>,
     /// Zona sobre la que se abrió el último menú (para que un clic sobre ella lo cierre).
     ultimo_menu_en: Cell<Option<usize>>,
-    /// Preferencias del usuario (Ocultos…), cargadas al arrancar.
+    /// Preferencias del usuario (Ocultos, Fijados, últimos Niveles), cargadas al arrancar.
     preferencias: RefCell<Preferencias>,
+    /// Cuándo se guardaron las preferencias por última vez.
+    guardado: Cell<Option<Instant>>,
 }
 
 thread_local! {
@@ -130,6 +133,7 @@ fn main() -> Result<()> {
             menu_en: Cell::new(None),
             ultimo_menu_en: Cell::new(None),
             preferencias: RefCell::new(preferencias),
+            guardado: Cell::new(None),
         })
     });
     // La primera vigilancia crea el Widget. Si la barra no está (Explorer arrancando),
@@ -174,21 +178,61 @@ fn pedir_salida_a_la_instancia_en_marcha() {
 }
 
 /// Recoge las lecturas nuevas del Lector y, si han cambiado, vuelve a pintar.
+///
+/// En cada lectura se recuerdan los Niveles de los Conectados (para los Fijados). Las
+/// preferencias se guardan como mucho cada [`INTERVALO_GUARDADO`] por esto (y siempre al
+/// salir). Se repinta aunque las lecturas no cambien si hay algún Fijado atenuado: su
+/// "hace X" avanza.
 fn al_llegar_lecturas() {
-    let cambiaron = JUICE.with_borrow_mut(|j| {
+    let repintar = JUICE.with_borrow_mut(|j| {
         let Some(juice) = j else { return false };
         let Some(lecturas) = juice.lector.as_ref().and_then(Lector::recoger) else {
             return false;
         };
+        let recordadas = recordar_lecturas(
+            &mut juice.preferencias.borrow_mut(),
+            &lecturas,
+            ahora_unix(),
+        );
+        if recordadas
+            && juice
+                .guardado
+                .get()
+                .is_none_or(|t| t.elapsed() >= INTERVALO_GUARDADO)
+        {
+            guardar_preferencias(juice);
+        }
+        let hay_atenuados = matches!(
+            &*juice.modelo.borrow(),
+            ModeloWidget::Indicadores(i) if i.iter().any(|i| i.atenuado)
+        );
         if lecturas == juice.lecturas {
-            return false;
+            return hay_atenuados;
         }
         registrar(format!("lecturas: {}", resumen(&lecturas)));
         juice.lecturas = lecturas;
         true
     });
-    if cambiaron {
+    if repintar {
         redibujar();
+    }
+}
+
+/// Cada cuánto, como mucho, se guardan las preferencias solo porque han cambiado los
+/// últimos Niveles.
+const INTERVALO_GUARDADO: Duration = Duration::from_secs(5 * 60);
+
+/// Hora actual en segundos Unix.
+fn ahora_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn guardar_preferencias(juice: &Juice) {
+    juice.guardado.set(Some(Instant::now()));
+    if let Err(e) = juice.preferencias.borrow().guardar() {
+        registrar(format!("preferencias: no se pudieron guardar: {e}"));
     }
 }
 
@@ -285,7 +329,7 @@ fn redibujar() {
         else {
             return;
         };
-        let modelo = componer(lecturas, &juice.preferencias.borrow());
+        let modelo = componer(lecturas, &juice.preferencias.borrow(), ahora_unix());
         let resaltada = juice.menu_en.get().or(juice.zona_raton.get());
         let resultado = medir_entorno()
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
@@ -498,17 +542,21 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
                 Err(e) => registrar(format!("inicio con Windows: no se pudo cambiar: {e}")),
             }
         }
-        menu::Accion::Ocultar(_) | menu::Accion::Mostrar(_) => {
+        menu::Accion::Fijar(_)
+        | menu::Accion::NoFijar(_)
+        | menu::Accion::Ocultar(_)
+        | menu::Accion::Mostrar(_) => {
             let cambiaron = JUICE.with_borrow(|j| {
                 let Some(juice) = j else { return false };
-                let mut preferencias = juice.preferencias.borrow_mut();
-                if !aplicar(&mut preferencias, &accion, &juice.lecturas) {
+                if !aplicar(
+                    &mut juice.preferencias.borrow_mut(),
+                    &accion,
+                    &juice.lecturas,
+                ) {
                     return false;
                 }
                 registrar(format!("preferencias: {accion:?}"));
-                if let Err(e) = preferencias.guardar() {
-                    registrar(format!("preferencias: no se pudieron guardar: {e}"));
-                }
+                guardar_preferencias(juice);
                 true
             });
             if cambiaron {
@@ -624,6 +672,9 @@ unsafe extern "system" fn procedimiento_control(
                 registrar("juice sale");
                 emergente::cerrar_menu(false);
                 let juice = JUICE.with_borrow_mut(Option::take);
+                if let Some(juice) = &juice {
+                    guardar_preferencias(juice);
+                }
                 drop(juice);
                 let _ = DestroyWindow(hwnd);
                 LRESULT(0)

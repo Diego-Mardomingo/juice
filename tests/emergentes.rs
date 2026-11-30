@@ -26,6 +26,8 @@ fn sonoflow() -> Indicador {
         tipo: TipoDispositivo::Cascos,
         nivel: 80,
         tramo: Tramo::Esmeralda,
+        atenuado: false,
+        hace: None,
         texto: "1MORE SonoFlow · 80 %".into(),
     }
 }
@@ -169,6 +171,7 @@ fn menu_completo() -> Menu {
             nombre: "1MORE SonoFlow".into(),
             nivel: 80,
             tramo: Tramo::Esmeralda,
+            atenuado: false,
         }),
         elementos: vec![
             Elemento::Opcion(opcion("Fijar", IconoMenu::Fijar, Some(Accion::Refrescar))),
@@ -339,5 +342,96 @@ fn la_sombra_se_apaga_antes_del_borde_de_la_imagen() {
             "escala {escala}: alfa máximo en el borde {:?}",
             borde.iter().max()
         );
+    }
+}
+
+// ---------- Fijado desconectado (atenuado) ----------
+
+fn sonoflow_atenuado() -> Indicador {
+    Indicador {
+        nivel: 72,
+        tramo: Tramo::Lima,
+        atenuado: true,
+        hace: Some("hace 10 min".into()),
+        texto: "1MORE SonoFlow · desconectado · 72 % hace 10 min".into(),
+        ..sonoflow()
+    }
+}
+
+const LIMA: (u8, u8, u8) = (0x84, 0xCC, 0x16);
+
+#[test]
+fn un_indicador_atenuado_se_ve_al_40_por_ciento_con_la_pila_en_gris() {
+    let modelo = ModeloWidget::Indicadores(vec![sonoflow_atenuado()]);
+    for (tema, _) in TEMAS {
+        let d = pintor()
+            .dibujar_widget(&modelo, tema, 1.0, 48, None)
+            .unwrap();
+        let alfa_maximo = d
+            .imagen
+            .pixeles
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .max();
+        assert!(
+            alfa_maximo.is_some_and(|a| (95..=110).contains(&a)),
+            "{tema:?}: alfa máximo {alfa_maximo:?}"
+        );
+        // Ningún píxel con el tono del Tramo (ni atenuado).
+        let con_lima = (0..d.imagen.alto as i32)
+            .flat_map(|y| (0..d.imagen.ancho as i32).map(move |x| (x, y)))
+            .map(|(x, y)| pixel(&d.imagen, x, y))
+            .filter(|p| p.3 > 0)
+            .any(|p| (p.0, p.1, p.2) == LIMA);
+        assert!(!con_lima, "{tema:?}: la Pila sigue con el color del Tramo");
+    }
+}
+
+#[test]
+fn la_ficha_de_un_atenuado_lleva_la_pila_en_gris() {
+    let indicador = sonoflow_atenuado();
+    let ficha = pintor()
+        .dibujar_ficha(&Ficha::Indicador(&indicador), Tema::Oscuro, 1.0)
+        .unwrap();
+    assert!(!colores_opacos(&ficha.imagen).contains(&LIMA));
+    let normal = Indicador {
+        atenuado: false,
+        hace: None,
+        ..indicador.clone()
+    };
+    let ficha_normal = pintor()
+        .dibujar_ficha(&Ficha::Indicador(&normal), Tema::Oscuro, 1.0)
+        .unwrap();
+    assert!(colores_opacos(&ficha_normal.imagen).contains(&LIMA));
+    // Lleva además "desconectado" y "hace 10 min": es más ancha.
+    assert!(ficha.caja.ancho > ficha_normal.caja.ancho);
+}
+
+#[test]
+fn instantaneas_del_fijado_atenuado() {
+    let mut raton = sonoflow();
+    raton.tipo = TipoDispositivo::Raton;
+    let modelo = ModeloWidget::Indicadores(vec![raton, sonoflow_atenuado()]);
+    let atenuado = sonoflow_atenuado();
+    for (tema, nombre_tema) in TEMAS {
+        for (escala, nombre_escala) in ESCALAS {
+            let alto = (48.0 * escala).round() as u32;
+            let p = pintor();
+            let img = p
+                .dibujar_widget(&modelo, tema, escala, alto, None)
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(&format!("atenuado-{nombre_tema}-{nombre_escala}"), &img);
+            let img = p
+                .dibujar_ficha(&Ficha::Indicador(&atenuado), tema, escala)
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(
+                &format!("ficha-atenuado-{nombre_tema}-{nombre_escala}"),
+                &img,
+            );
+        }
     }
 }

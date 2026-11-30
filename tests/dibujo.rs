@@ -91,6 +91,8 @@ fn indicador(tipo: TipoDispositivo, nivel: u8, tramo: Tramo) -> Indicador {
         tipo,
         nivel,
         tramo,
+        atenuado: false,
+        hace: None,
         texto: format!("Prueba · {nivel} %"),
     }
 }

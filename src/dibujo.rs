@@ -11,8 +11,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_INTERSECT,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND,
+    D2D1_COMBINE_MODE_INTERSECT, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
     D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
     D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory, ID2D1PathGeometry,
@@ -70,6 +71,38 @@ fn color_tramo(tramo: Tramo) -> D2D1_COLOR_F {
         Tramo::Naranja => 0xF97316,
         Tramo::Rojo => 0xEF4444,
     })
+}
+
+/// Relleno de la Pila de un Fijado desconectado: gris neutro.
+const GRIS_PILA: u32 = 0x8C8C8C;
+/// Opacidad de un Indicador atenuado.
+const OPACIDAD_ATENUADO: f32 = 0.4;
+
+/// Color del relleno de la Pila: el del Tramo, o gris si el Indicador está atenuado.
+fn color_relleno(tramo: Tramo, atenuado: bool) -> D2D1_COLOR_F {
+    if atenuado {
+        rgb(GRIS_PILA)
+    } else {
+        color_tramo(tramo)
+    }
+}
+
+/// Capa sin recorte que pinta lo que contiene con `opacidad`.
+fn parametros_capa(opacidad: f32) -> D2D1_LAYER_PARAMETERS {
+    D2D1_LAYER_PARAMETERS {
+        contentBounds: D2D_RECT_F {
+            left: f32::MIN,
+            top: f32::MIN,
+            right: f32::MAX,
+            bottom: f32::MAX,
+        },
+        geometricMask: std::mem::ManuallyDrop::new(None),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity: opacidad,
+        opacityBrush: std::mem::ManuallyDrop::new(None),
+        layerOptions: D2D1_LAYER_OPTIONS_NONE,
+    }
 }
 
 /// Imagen BGRA de 8 bits por canal con alfa premultiplicado, fila a fila sin relleno.
@@ -320,6 +353,15 @@ impl Pintor {
                 resalte(rt, c.icono_x, fin, alto, escala, tema)?;
             }
             for c in &colocados {
+                // Un Fijado desconectado se pinta entero al 40 % (en una capa, para que
+                // lo que se solapa no se oscurezca).
+                let capa = if c.indicador.atenuado {
+                    let capa = rt.CreateLayer(None)?;
+                    rt.PushLayer(&parametros_capa(OPACIDAD_ATENUADO), &capa);
+                    Some(capa)
+                } else {
+                    None
+                };
                 let tipo = c.indicador.tipo;
                 self.icono(
                     rt,
@@ -330,14 +372,23 @@ impl Pintor {
                     &color_texto,
                     &trazo,
                 )?;
-                let Indicador { nivel, tramo, .. } = *c.indicador;
-                self.pila(rt, c.pila_x, pila_y, unidad_pila, nivel, tramo, tema)?;
+                let Indicador {
+                    nivel,
+                    tramo,
+                    atenuado,
+                    ..
+                } = *c.indicador;
+                let relleno = color_relleno(tramo, atenuado);
+                self.pila(rt, c.pila_x, pila_y, unidad_pila, nivel, relleno, tema)?;
                 rt.DrawTextLayout(
                     c.texto_origen,
                     &c.texto.layout,
                     &color_texto,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
+                if capa.is_some() {
+                    rt.PopLayer();
+                }
             }
             Ok(())
         })?;
@@ -482,7 +533,7 @@ impl Pintor {
         y: f32,
         unidad: f32,
         nivel: u8,
-        tramo: Tramo,
+        relleno: D2D1_COLOR_F,
         tema: Tema,
     ) -> Result<()> {
         unsafe {
@@ -490,7 +541,7 @@ impl Pintor {
             let mut color = tema.color_texto();
             color.a = OPACIDAD_CONTORNO_PILA;
             let contorno = rt.CreateSolidColorBrush(&color, None)?;
-            let relleno = rt.CreateSolidColorBrush(&color_tramo(tramo), None)?;
+            let relleno = rt.CreateSolidColorBrush(&relleno, None)?;
 
             // Cuerpo: rect x0.6 y0.6 w25.4 h13.8 rx3, trazo 1.2.
             rt.DrawRoundedRectangle(&redondeado(0.6, 0.6, 26.0, 14.4, 3.0), &contorno, 1.2, None);

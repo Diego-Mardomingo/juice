@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use juice::nucleo::TipoDispositivo;
-use juice::preferencias::{Preferencias, Recuerdo};
+use juice::preferencias::{Preferencias, Recuerdo, UltimoNivel};
 
 /// Carpeta temporal propia de un test; se borra al soltarla.
 struct CarpetaTemporal(PathBuf);
@@ -51,6 +51,11 @@ fn lo_guardado_se_vuelve_a_leer_igual() {
             nombre: "Cascos de prueba".into(),
             tipo: TipoDispositivo::Cascos,
             oculto: true,
+            fijado: true,
+            ultimo: Some(UltimoNivel {
+                nivel: 72,
+                momento: 1_800_000_000,
+            }),
         },
     );
 
