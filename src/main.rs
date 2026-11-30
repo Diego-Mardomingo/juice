@@ -21,9 +21,11 @@ use juice::dibujo::{Ficha, Pintor};
 use juice::emergente::{
     self, Ancla, VentanaFicha, WM_JUICE_ACCION, WM_JUICE_MENU_CERRADO, abrir_menu,
 };
+use juice::inicio::{Inicio, al_arrancar};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
 use juice::menu::{self, Cabecera, menu_general};
 use juice::nucleo::{Lectura, ModeloWidget, componer};
+use juice::preferencias::Preferencias;
 use juice::registro::registrar;
 use juice::vigia::{Accion, Entorno, decidir};
 use windows::Win32::Foundation::{
@@ -80,6 +82,9 @@ struct Juice {
     menu_en: Cell<Option<usize>>,
     /// Zona sobre la que se abrió el último menú (para que un clic sobre ella lo cierre).
     ultimo_menu_en: Cell<Option<usize>>,
+    /// Preferencias cargadas al arrancar.
+    #[allow(dead_code, reason = "las usará el menú")]
+    preferencias: Preferencias,
 }
 
 thread_local! {
@@ -101,6 +106,7 @@ fn main() -> Result<()> {
     }
 
     registrar(format!("juice {} arranca", env!("CARGO_PKG_VERSION")));
+    let preferencias = cargar_preferencias();
     TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     let control = crear_ventana_control()?;
     let pintor = Pintor::nuevo()?;
@@ -124,6 +130,7 @@ fn main() -> Result<()> {
             ficha_en: Cell::new(None),
             menu_en: Cell::new(None),
             ultimo_menu_en: Cell::new(None),
+            preferencias,
         })
     });
     // La primera vigilancia crea el Widget. Si la barra no está (Explorer arrancando),
@@ -139,6 +146,24 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Carga las preferencias y, si es el primer arranque, activa el inicio con Windows y
+/// guarda que ya se hizo (aunque activarlo falle: no se reintenta en cada arranque).
+fn cargar_preferencias() -> Preferencias {
+    let mut preferencias = Preferencias::cargar();
+    if al_arrancar(&mut preferencias) {
+        match Inicio::de_juice().activar() {
+            Ok(()) => registrar("inicio: primer arranque, juice se iniciará con Windows"),
+            Err(e) => registrar(format!(
+                "inicio: no se pudo activar el inicio con Windows: {e}"
+            )),
+        }
+        if let Err(e) = preferencias.guardar() {
+            registrar(format!("preferencias: no se pudieron guardar: {e}"));
+        }
+    }
+    preferencias
 }
 
 fn pedir_salida_a_la_instancia_en_marcha() {
