@@ -1,6 +1,8 @@
 //! Lector: hilo trabajador que lee los Dispositivos sin bloquear el hilo de UI.
 //!
-//! Lee al arrancar, cada [`INTERVALO`] y cuando se le pide con [`Lector::refrescar`].
+//! Junta en cada ciclo las lecturas de Bluetooth y del ratón VXE. Lee al arrancar, cada
+//! [`INTERVALO`], cuando se le pide con [`Lector::refrescar`] y cuando el ratón VXE avisa
+//! de un cambio.
 //! Tras cada lectura avisa a la ventana `destino` con [`WM_JUICE_LECTURAS`]; el hilo de
 //! UI recoge entonces las lecturas con [`Lector::recoger`].
 
@@ -14,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use crate::bluetooth;
 use crate::nucleo::Lectura;
 use crate::registro::registrar;
+use crate::vxe;
 
 /// Mensaje que recibe el destino cuando hay lecturas nuevas.
 pub const WM_JUICE_LECTURAS: u32 = WM_APP + 2;
@@ -38,10 +41,20 @@ impl Lector {
             .name("lector".into())
             .spawn(move || bucle(HWND(destino as *mut _), &peticiones, &envio));
         match hilo {
-            Ok(_) => Some(Self {
-                refrescos,
-                lecturas,
-            }),
+            Ok(_) => {
+                // Los avisos del ratón VXE piden una lectura inmediata. La escucha termina
+                // cuando el hilo trabajador ya no está para atenderla.
+                let avisos = refrescos.clone();
+                if let Err(e) = vxe::escuchar_avisos(move || avisos.send(()).is_ok()) {
+                    registrar(format!(
+                        "lector: no se pudo crear el hilo de avisos VXE: {e}"
+                    ));
+                }
+                Some(Self {
+                    refrescos,
+                    lecturas,
+                })
+            }
             Err(e) => {
                 registrar(format!("lector: no se pudo crear el hilo: {e}"));
                 None
@@ -63,16 +76,24 @@ impl Lector {
 fn bucle(destino: HWND, peticiones: &Receiver<()>, envio: &Sender<Vec<Lectura>>) {
     let mut fallos_anteriores = Vec::new();
     loop {
-        let ciclo = bluetooth::leer();
+        let bluetooth::Ciclo {
+            mut lecturas,
+            mut fallos,
+        } = bluetooth::leer();
+        match vxe::leer() {
+            Ok(Some(raton)) => lecturas.push(raton),
+            Ok(None) => {}
+            Err(fallo) => fallos.push(format!("vxe: {fallo}")),
+        }
         // Un fallo que se repite en cada ciclo se registra solo la primera vez.
-        for fallo in &ciclo.fallos {
+        for fallo in &fallos {
             if !fallos_anteriores.contains(fallo) {
                 registrar(fallo);
             }
         }
-        fallos_anteriores = ciclo.fallos;
+        fallos_anteriores = fallos;
 
-        if envio.send(ciclo.lecturas).is_err() {
+        if envio.send(lecturas).is_err() {
             return;
         }
         unsafe {

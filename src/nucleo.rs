@@ -82,11 +82,21 @@ pub enum ModeloWidget {
 /// Texto de la ficha de la jarra.
 pub const TEXTO_JARRA: &str = "Sin dispositivos conectados";
 
+/// Prefijo de la identidad de los Dispositivos de la familia VXE (ratón con receptor USB).
+const FAMILIA_VXE: &str = "vxe:";
+
 /// Compone el modelo del Widget a partir de las lecturas del ciclo.
 pub fn componer(lecturas: &[Lectura]) -> ModeloWidget {
     let mut visibles: Vec<&Lectura> = lecturas.iter().filter(|l| l.conectado).collect();
-    // Orden estable: por nombre sin distinguir mayúsculas; a igual nombre, por identidad.
-    visibles.sort_by_cached_key(|l| (l.nombre.to_lowercase(), l.id.clone()));
+    // Orden estable: el ratón VXE primero; después, por nombre sin distinguir mayúsculas;
+    // a igual nombre, por identidad.
+    visibles.sort_by_cached_key(|l| {
+        (
+            !l.id.starts_with(FAMILIA_VXE),
+            l.nombre.to_lowercase(),
+            l.id.clone(),
+        )
+    });
 
     let indicadores: Vec<Indicador> = visibles
         .into_iter()

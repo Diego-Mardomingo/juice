@@ -11,3 +11,4 @@ pub mod menu;
 pub mod nucleo;
 pub mod registro;
 pub mod vigia;
+pub mod vxe;
