@@ -2,7 +2,8 @@
 //! mueve por ellas el teclado. Dibujarlos y mostrarlos es cosa del Dibujo y de las
 //! ventanas emergentes.
 
-use crate::nucleo::{TipoDispositivo, Tramo};
+use crate::nucleo::{Indicador, TipoDispositivo, Tramo};
+use crate::preferencias::Preferencias;
 
 /// Lo que hace juice al elegir una opción.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11,6 +12,10 @@ pub enum Accion {
     /// Activar o desactivar "Iniciar con Windows".
     AlternarInicio,
     Salir,
+    /// Ocultar el Dispositivo con esta identidad.
+    Ocultar(String),
+    /// Volver a mostrar el Dispositivo Oculto con esta identidad.
+    Mostrar(String),
 }
 
 /// Icono fino de trazo que acompaña a una opción.
@@ -82,8 +87,20 @@ pub struct Menu {
 }
 
 /// Menú general de juice. `inicio_activo` dice si juice se inicia con Windows (la marca
-/// de su opción).
-pub fn menu_general(inicio_activo: bool) -> Menu {
+/// de su opción). El submenú "Dispositivos ocultos" lista los Ocultos de las
+/// `preferencias`; sin ninguno, está deshabilitado.
+pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
+    let ocultos: Vec<Elemento> = preferencias
+        .ocultos()
+        .into_iter()
+        .map(|(id, recuerdo)| {
+            Elemento::Opcion(Opcion::nueva(
+                &recuerdo.nombre,
+                IconoMenu::Dispositivo(recuerdo.tipo),
+                Accion::Mostrar(id.to_string()),
+            ))
+        })
+        .collect();
     Menu {
         cabecera: None,
         elementos: vec![
@@ -92,6 +109,17 @@ pub fn menu_general(inicio_activo: bool) -> Menu {
                 IconoMenu::Refrescar,
                 Accion::Refrescar,
             )),
+            Elemento::Opcion(Opcion {
+                texto: "Dispositivos ocultos".into(),
+                icono: IconoMenu::Ojo,
+                accion: None,
+                marcada: false,
+                habilitada: !ocultos.is_empty(),
+                submenu: Some(Menu {
+                    cabecera: None,
+                    elementos: ocultos,
+                }),
+            }),
             Elemento::Opcion(Opcion {
                 marcada: inicio_activo,
                 ..Opcion::nueva(
@@ -154,5 +182,28 @@ impl Cabecera {
             nivel: indicador.nivel,
             tramo: indicador.tramo,
         }
+    }
+}
+
+/// Menú de un Indicador: su Dispositivo en la cabecera, sus opciones y después el menú
+/// general.
+pub fn menu_de_indicador(
+    indicador: &Indicador,
+    preferencias: &Preferencias,
+    inicio_activo: bool,
+) -> Menu {
+    let general = menu_general(preferencias, inicio_activo);
+    let mut elementos = vec![
+        Elemento::Opcion(Opcion::nueva(
+            "Ocultar",
+            IconoMenu::Ocultar,
+            Accion::Ocultar(indicador.id.clone()),
+        )),
+        Elemento::Separador,
+    ];
+    elementos.extend(general.elementos);
+    Menu {
+        cabecera: Some(Cabecera::de(indicador)),
+        elementos,
     }
 }

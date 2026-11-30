@@ -284,6 +284,10 @@ struct EstadoMenu {
     submenu: Option<(usize, Nivel)>,
     /// El teclado mueve el submenú en vez del principal.
     teclado_en_submenu: bool,
+    /// Última posición del cursor (pantalla) vista en un `WM_MOUSEMOVE`. Windows también
+    /// lo envía sin que el ratón se mueva (al aparecer una ventana bajo el cursor): esos
+    /// no deben quitarle el resalte al teclado.
+    ultimo_cursor: Option<POINT>,
     /// Ventana en primer plano antes de abrir el menú, para devolverle el foco.
     anterior: HWND,
 }
@@ -329,6 +333,7 @@ pub fn abrir_menu(
         },
         submenu: None,
         teclado_en_submenu: false,
+        ultimo_cursor: None,
         anterior,
     };
     // La imagen se presenta antes de guardar el estado (los mensajes que envía Windows al
@@ -473,6 +478,16 @@ impl EstadoMenu {
     }
 
     fn al_mover_raton(&mut self, hwnd: HWND, x: i32, y: i32) -> Efecto {
+        let Some(origen) = self.nivel_de(hwnd).map(|(nivel, _)| nivel.origen) else {
+            return Efecto::Nada;
+        };
+        let cursor = POINT {
+            x: origen.x + x,
+            y: origen.y + y,
+        };
+        if self.ultimo_cursor.replace(cursor) == Some(cursor) {
+            return Efecto::Nada;
+        }
         let Some((nivel, en_submenu)) = self.nivel_de(hwnd) else {
             return Efecto::Nada;
         };

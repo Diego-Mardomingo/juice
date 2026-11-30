@@ -23,8 +23,8 @@ use juice::emergente::{
 };
 use juice::inicio::{Inicio, al_arrancar};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
-use juice::menu::{self, Cabecera, menu_general};
-use juice::nucleo::{Lectura, ModeloWidget, componer};
+use juice::menu::{self, menu_de_indicador, menu_general};
+use juice::nucleo::{Lectura, ModeloWidget, aplicar, componer};
 use juice::preferencias::Preferencias;
 use juice::registro::registrar;
 use juice::vigia::{Accion, Entorno, decidir};
@@ -82,9 +82,8 @@ struct Juice {
     menu_en: Cell<Option<usize>>,
     /// Zona sobre la que se abrió el último menú (para que un clic sobre ella lo cierre).
     ultimo_menu_en: Cell<Option<usize>>,
-    /// Preferencias cargadas al arrancar.
-    #[allow(dead_code, reason = "las usará el menú")]
-    preferencias: Preferencias,
+    /// Preferencias del usuario (Ocultos…), cargadas al arrancar.
+    preferencias: RefCell<Preferencias>,
 }
 
 thread_local! {
@@ -130,7 +129,7 @@ fn main() -> Result<()> {
             ficha_en: Cell::new(None),
             menu_en: Cell::new(None),
             ultimo_menu_en: Cell::new(None),
-            preferencias,
+            preferencias: RefCell::new(preferencias),
         })
     });
     // La primera vigilancia crea el Widget. Si la barra no está (Explorer arrancando),
@@ -286,7 +285,7 @@ fn redibujar() {
         else {
             return;
         };
-        let modelo = componer(lecturas);
+        let modelo = componer(lecturas, &juice.preferencias.borrow());
         let resaltada = juice.menu_en.get().or(juice.zona_raton.get());
         let resultado = medir_entorno()
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
@@ -442,10 +441,14 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>) {
         let juice = j.as_ref()?;
         let ancla = ancla_de(juice, zona)?;
         // La marca se lee del registro cada vez que se abre el menú.
-        let mut menu = menu_general(Inicio::de_juice().esta_activo());
-        if let ModeloWidget::Indicadores(indicadores) = &*juice.modelo.borrow() {
-            menu.cabecera = indicadores.get(zona).map(Cabecera::de);
-        }
+        let inicio_activo = Inicio::de_juice().esta_activo();
+        let preferencias = juice.preferencias.borrow();
+        let menu = match &*juice.modelo.borrow() {
+            ModeloWidget::Indicadores(indicadores) if zona < indicadores.len() => {
+                menu_de_indicador(&indicadores[zona], &preferencias, inicio_activo)
+            }
+            _ => menu_general(&preferencias, inicio_activo),
+        };
         Some((juice.pintor.clone(), menu, ancla))
     });
     let Some((pintor, menu, ancla)) = preparado else {
@@ -493,6 +496,23 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
                     if activar { "activado" } else { "desactivado" }
                 )),
                 Err(e) => registrar(format!("inicio con Windows: no se pudo cambiar: {e}")),
+            }
+        }
+        menu::Accion::Ocultar(_) | menu::Accion::Mostrar(_) => {
+            let cambiaron = JUICE.with_borrow(|j| {
+                let Some(juice) = j else { return false };
+                let mut preferencias = juice.preferencias.borrow_mut();
+                if !aplicar(&mut preferencias, &accion, &juice.lecturas) {
+                    return false;
+                }
+                registrar(format!("preferencias: {accion:?}"));
+                if let Err(e) = preferencias.guardar() {
+                    registrar(format!("preferencias: no se pudieron guardar: {e}"));
+                }
+                true
+            });
+            if cambiaron {
+                redibujar();
             }
         }
         menu::Accion::Refrescar => JUICE.with_borrow(|j| {

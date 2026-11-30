@@ -1,6 +1,12 @@
 //! Costura 1 — Núcleo: lecturas → modelo del Widget.
 
-use juice::nucleo::{Indicador, Lectura, ModeloWidget, TipoDispositivo, Tramo, componer};
+use juice::nucleo::{Indicador, Lectura, ModeloWidget, TipoDispositivo, Tramo};
+use juice::preferencias::Preferencias;
+
+/// Compone sin preferencias (nada Oculto ni Fijado).
+fn componer(lecturas: &[Lectura]) -> ModeloWidget {
+    juice::nucleo::componer(lecturas, &Preferencias::default())
+}
 
 fn cascos(nombre: &str, nivel: u8, conectado: bool) -> Lectura {
     Lectura {

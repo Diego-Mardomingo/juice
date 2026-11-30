@@ -6,7 +6,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use juice::preferencias::Preferencias;
+use juice::nucleo::TipoDispositivo;
+use juice::preferencias::{Preferencias, Recuerdo};
 
 /// Carpeta temporal propia de un test; se borra al soltarla.
 struct CarpetaTemporal(PathBuf);
@@ -40,9 +41,18 @@ impl Drop for CarpetaTemporal {
 #[test]
 fn lo_guardado_se_vuelve_a_leer_igual() {
     let carpeta = CarpetaTemporal::nueva("ida-y-vuelta");
-    let preferencias = Preferencias {
+    let mut preferencias = Preferencias {
         primer_arranque_hecho: true,
+        ..Default::default()
     };
+    preferencias.dispositivos.insert(
+        "bt:0123456789AB".into(),
+        Recuerdo {
+            nombre: "Cascos de prueba".into(),
+            tipo: TipoDispositivo::Cascos,
+            oculto: true,
+        },
+    );
 
     preferencias.guardar_en(&carpeta.archivo()).unwrap();
 
@@ -54,6 +64,7 @@ fn el_archivo_es_texto_legible() {
     let carpeta = CarpetaTemporal::nueva("legible");
     let preferencias = Preferencias {
         primer_arranque_hecho: true,
+        ..Default::default()
     };
 
     preferencias.guardar_en(&carpeta.archivo()).unwrap();
@@ -68,6 +79,7 @@ fn guardar_crea_la_carpeta_si_no_existe() {
     let archivo = carpeta.ruta().join("juice").join("preferencias.toml");
     let preferencias = Preferencias {
         primer_arranque_hecho: true,
+        ..Default::default()
     };
 
     preferencias.guardar_en(&archivo).unwrap();
@@ -86,6 +98,7 @@ fn guardar_sustituye_el_archivo_entero_sin_dejar_temporales() {
     .unwrap();
     let preferencias = Preferencias {
         primer_arranque_hecho: false,
+        ..Default::default()
     };
 
     preferencias.guardar_en(&carpeta.archivo()).unwrap();
@@ -139,4 +152,42 @@ fn con_un_archivo_corrupto_se_empieza_de_cero() {
         Preferencias::cargar_de(&carpeta.archivo()),
         Preferencias::default()
     );
+}
+
+#[test]
+fn un_archivo_de_una_version_anterior_se_lee_sin_dispositivos() {
+    let carpeta = CarpetaTemporal::nueva("anterior");
+    fs::write(
+        carpeta.archivo(),
+        "primer_arranque_hecho = true
+",
+    )
+    .unwrap();
+
+    let preferencias = Preferencias::cargar_de(&carpeta.archivo());
+
+    assert!(preferencias.primer_arranque_hecho);
+    assert!(preferencias.dispositivos.is_empty());
+}
+
+#[test]
+fn un_tipo_de_dispositivo_desconocido_se_lee_como_generico() {
+    let carpeta = CarpetaTemporal::nueva("tipo-desconocido");
+    fs::write(
+        carpeta.archivo(),
+        "[dispositivos.\"bt:1\"]
+nombre = \"Algo\"
+tipo = \"tostadora\"
+oculto = true
+",
+    )
+    .unwrap();
+
+    let preferencias = Preferencias::cargar_de(&carpeta.archivo());
+
+    assert_eq!(
+        preferencias.dispositivos["bt:1"].tipo,
+        TipoDispositivo::Generico
+    );
+    assert!(preferencias.es_oculto("bt:1"));
 }

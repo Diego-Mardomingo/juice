@@ -9,12 +9,14 @@
 //! Los campos que falten en el archivo (de una versión anterior) toman su valor por
 //! defecto y los que sobren (de una versión posterior) se ignoran.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::nucleo::TipoDispositivo;
 use crate::registro::{carpeta_de_datos, registrar};
 
 /// Nombre del archivo de preferencias dentro de la carpeta de datos.
@@ -27,9 +29,46 @@ pub struct Preferencias {
     /// Ya se hizo el primer arranque (el que activa el inicio con Windows): los siguientes
     /// no lo vuelven a activar aunque el usuario lo haya desactivado.
     pub primer_arranque_hecho: bool,
+    /// Lo que se recuerda de cada Dispositivo, por su identidad estable.
+    pub dispositivos: BTreeMap<String, Recuerdo>,
+}
+
+/// Lo que juice recuerda de un Dispositivo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Recuerdo {
+    /// Último nombre leído (para listarlo aunque no esté a la vista).
+    pub nombre: String,
+    pub tipo: TipoDispositivo,
+    /// El usuario no quiere verlo nunca en el Widget.
+    pub oculto: bool,
+}
+
+impl Recuerdo {
+    /// Si queda algo que recordar (si no, el Dispositivo se puede olvidar).
+    pub fn vale_la_pena(&self) -> bool {
+        self.oculto
+    }
 }
 
 impl Preferencias {
+    /// Si el Dispositivo `id` está Oculto.
+    pub fn es_oculto(&self, id: &str) -> bool {
+        self.dispositivos.get(id).is_some_and(|r| r.oculto)
+    }
+
+    /// Los Dispositivos Ocultos (identidad y recuerdo), ordenados por nombre.
+    pub fn ocultos(&self) -> Vec<(&str, &Recuerdo)> {
+        let mut ocultos: Vec<_> = self
+            .dispositivos
+            .iter()
+            .filter(|(_, r)| r.oculto)
+            .map(|(id, r)| (id.as_str(), r))
+            .collect();
+        ocultos.sort_by_cached_key(|(id, r)| (r.nombre.to_lowercase(), id.to_string()));
+        ocultos
+    }
+
     /// Lee las preferencias de `%APPDATA%\juice\preferencias.toml`.
     pub fn cargar() -> Preferencias {
         match ruta() {

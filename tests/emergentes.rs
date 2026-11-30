@@ -10,6 +10,7 @@ use comun::comprobar_instantanea;
 use juice::dibujo::{Ficha, Imagen, Pintor, Tema};
 use juice::menu::{Accion, Cabecera, Elemento, IconoMenu, Menu, Opcion, menu_general};
 use juice::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
+use juice::preferencias::Preferencias;
 
 const TEMAS: [(Tema, &str); 2] = [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")];
 const ESCALAS: [(f32, &str); 3] = [(1.0, "100"), (1.25, "125"), (1.5, "150")];
@@ -234,7 +235,7 @@ fn cada_opcion_del_menu_mide_32_de_alto_y_el_puntero_la_encuentra() {
 
 #[test]
 fn la_opcion_resaltada_tiene_el_fondo_de_hover_del_tema() {
-    let menu = menu_general(false);
+    let menu = menu_general(&Preferencias::default(), false);
     // Hover de DESIGN.md sobre la superficie: blanco al 7 % sobre #2B2B2B, negro al 5 %
     // sobre blanco.
     for (tema, esperado) in [(Tema::Oscuro, 0x3B), (Tema::Claro, 0xF2)] {
@@ -315,7 +316,12 @@ fn la_sombra_se_apaga_antes_del_borde_de_la_imagen() {
     // Si se cortara, sobre un fondo claro se vería un rectángulo gris alrededor del menú.
     for (escala, _) in ESCALAS {
         let img = pintor()
-            .dibujar_menu(&menu_general(false), None, Tema::Oscuro, escala)
+            .dibujar_menu(
+                &menu_general(&Preferencias::default(), false),
+                None,
+                Tema::Oscuro,
+                escala,
+            )
             .unwrap()
             .imagen;
         let (u, v) = (img.ancho as i32 - 1, img.alto as i32 - 1);
