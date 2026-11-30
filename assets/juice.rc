@@ -1,3 +1,5 @@
 #define RT_MANIFEST 24
 1 RT_MANIFEST "juice.manifest"
+// El primer icono es el que muestran el Explorador y el Administrador de tareas.
 1 ICON "juice.ico"
+2 ICON "juice-contorno-oscuro.ico"
