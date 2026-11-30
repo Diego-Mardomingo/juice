@@ -28,6 +28,7 @@ fn audio(volumen: u8, silenciado: bool) -> InstantaneaAudio {
         id: id.into(),
         nombre: nombre.into(),
         tipo,
+        aparato: None,
     };
     InstantaneaAudio {
         salidas: vec![

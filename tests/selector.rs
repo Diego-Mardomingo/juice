@@ -4,7 +4,7 @@ use juice::nucleo::{Indicador, ModeloIndicadores, ModeloWidget, TipoDispositivo,
 use juice::preferencias::Preferencias;
 use juice::selector::{
     EntradaSalida, InstantaneaAudio, ModeloSelector, SalidaAudio, TipoSalida, componer_selector,
-    entradas, nombre_corto, volumen_con_rueda, volumen_en,
+    deducir_tipos, entradas, nombre_corto, volumen_con_rueda, volumen_en,
 };
 
 #[test]
@@ -80,6 +80,7 @@ fn salida(id: &str, nombre: &str, tipo: TipoSalida) -> SalidaAudio {
         id: id.into(),
         nombre: nombre.into(),
         tipo,
+        aparato: None,
     }
 }
 
@@ -302,4 +303,62 @@ fn las_zonas_van_de_izquierda_a_derecha_selector_e_indicadores() {
 
     let solo_indicadores = barra(None, con_uno());
     assert_eq!(solo_indicadores.zona(0), Some(Zona::Indicador(&i)));
+}
+
+// ---------- Tipo de las Salidas de un mismo aparato ----------
+
+fn de_aparato(id: &str, tipo: TipoSalida, aparato: Option<&str>) -> SalidaAudio {
+    SalidaAudio {
+        aparato: aparato.map(String::from),
+        ..salida(id, id, tipo)
+    }
+}
+
+fn tipos(salidas: &[SalidaAudio]) -> Vec<TipoSalida> {
+    salidas.iter().map(|s| s.tipo).collect()
+}
+
+#[test]
+fn los_altavoces_de_unos_cascos_son_cascos() {
+    // Los JBL Quantum 360 dan dos Salidas del mismo aparato: «Game», que Windows marca como
+    // altavoces, y «Chat», como cascos con micro.
+    let mut salidas = vec![
+        de_aparato("game", TipoSalida::Altavoz, Some("jbl")),
+        de_aparato("chat", TipoSalida::CascosMicro, Some("jbl")),
+    ];
+    deducir_tipos(&mut salidas);
+    assert_eq!(
+        tipos(&salidas),
+        [TipoSalida::Cascos, TipoSalida::CascosMicro]
+    );
+}
+
+#[test]
+fn una_salida_generica_de_unos_cascos_tambien_es_cascos() {
+    let mut salidas = vec![
+        de_aparato("a", TipoSalida::Cascos, Some("x")),
+        de_aparato("b", TipoSalida::Generico, Some("x")),
+    ];
+    deducir_tipos(&mut salidas);
+    assert_eq!(tipos(&salidas), [TipoSalida::Cascos, TipoSalida::Cascos]);
+}
+
+#[test]
+fn los_altavoces_de_otro_aparato_o_sin_aparato_siguen_siendo_altavoces() {
+    let mut salidas = vec![
+        de_aparato("cascos", TipoSalida::Cascos, Some("x")),
+        de_aparato("otro", TipoSalida::Altavoz, Some("y")),
+        de_aparato("suelto", TipoSalida::Altavoz, None),
+        de_aparato("monitor", TipoSalida::Monitor, Some("x")),
+    ];
+    deducir_tipos(&mut salidas);
+    assert_eq!(
+        tipos(&salidas),
+        [
+            TipoSalida::Cascos,
+            TipoSalida::Altavoz,
+            TipoSalida::Altavoz,
+            TipoSalida::Monitor
+        ]
+    );
 }

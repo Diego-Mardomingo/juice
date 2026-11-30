@@ -15,7 +15,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
+use windows::Win32::Devices::FunctionDiscovery::{
+    PKEY_Device_ContainerId, PKEY_Device_FriendlyName,
+};
 use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
@@ -26,7 +28,7 @@ use windows::Win32::Media::Audio::{
     PKEY_AudioEndpoint_FormFactor, eCommunications, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::{
-    PROPVARIANT, PropVariantClear, PropVariantToStringAlloc, PropVariantToUInt32,
+    PROPVARIANT, PropVariantClear, PropVariantToGUID, PropVariantToStringAlloc, PropVariantToUInt32,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -38,7 +40,10 @@ use windows_core::{GUID, HSTRING, PCWSTR, PWSTR, Result, implement};
 
 use politica::IPolicyConfig;
 
-use crate::selector::{InstantaneaAudio, SalidaAudio, TipoSalida};
+use crate::selector::{InstantaneaAudio, SalidaAudio, TipoSalida, deducir_tipos};
+
+/// Contenedor de Windows del propio PC (`{00000000-0000-0000-FFFF-FFFFFFFFFFFF}`).
+const CONTENEDOR_DEL_PC: GUID = GUID::from_u128(0x00000000_0000_0000_ffff_ffffffffffff);
 
 /// Mensaje que recibe el destino cuando algo ha cambiado en el audio. `wparam` lleva
 /// [`AVISO_VOLUMEN`] o [`AVISO_SALIDAS`]; el destino llama a [`Audio::atendido`] al
@@ -198,6 +203,7 @@ impl Audio {
                 }
             }
         }
+        deducir_tipos(&mut salidas);
         let actual = unsafe {
             self.enumerador
                 .GetDefaultAudioEndpoint(eRender, eMultimedia)
@@ -325,7 +331,19 @@ fn leer_salida(endpoint: &IMMDevice) -> Result<SalidaAudio> {
             PropVariantToUInt32(v)
         })
         .map_or(TipoSalida::Generico, TipoSalida::de_forma);
-        Ok(SalidaAudio { id, nombre, tipo })
+        // El contenedor del propio PC lo comparten todas las Salidas internas: no cuenta.
+        let aparato = propiedad(&propiedades, &PKEY_Device_ContainerId, |v| {
+            PropVariantToGUID(v)
+        })
+        .ok()
+        .filter(|g| *g != CONTENEDOR_DEL_PC)
+        .map(|g| format!("{g:?}"));
+        Ok(SalidaAudio {
+            id,
+            nombre,
+            tipo,
+            aparato,
+        })
     }
 }
 

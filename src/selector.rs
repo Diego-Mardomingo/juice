@@ -38,6 +38,30 @@ pub struct SalidaAudio {
     /// Nombre completo de Windows ("Auriculares (1MORE SonoFlow)").
     pub nombre: String,
     pub tipo: TipoSalida,
+    /// Aparato físico al que pertenece (contenedor de Windows), si se sabe y no es el propio
+    /// PC: unos cascos pueden dar varias Salidas.
+    pub aparato: Option<String>,
+}
+
+/// Corrige el tipo de las Salidas que comparten aparato con unos cascos: los drivers de
+/// algunos cascos (los JBL Quantum, por ejemplo) marcan uno de sus canales como altavoces,
+/// pero el aparato es el mismo y se pinta como cascos.
+pub fn deducir_tipos(salidas: &mut [SalidaAudio]) {
+    let es_cascos = |t: TipoSalida| matches!(t, TipoSalida::Cascos | TipoSalida::CascosMicro);
+    let aparatos_con_cascos: Vec<String> = salidas
+        .iter()
+        .filter(|s| es_cascos(s.tipo))
+        .filter_map(|s| s.aparato.clone())
+        .collect();
+    for salida in salidas.iter_mut() {
+        let del_mismo_aparato = salida
+            .aparato
+            .as_ref()
+            .is_some_and(|a| aparatos_con_cascos.contains(a));
+        if del_mismo_aparato && matches!(salida.tipo, TipoSalida::Altavoz | TipoSalida::Generico) {
+            salida.tipo = TipoSalida::Cascos;
+        }
+    }
 }
 
 /// Lo que lee el Audio en un momento: las Salidas activas, la actual y su Volumen.
