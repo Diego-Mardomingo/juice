@@ -5,13 +5,21 @@
 //! Medidas en DIP (1 DIP = 1 px al 100 %); la `escala` las pasa a píxeles.
 
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
+    D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED,
+    D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_CAP_STYLE_ROUND, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LINE_JOIN_ROUND,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1CreateFactory, ID2D1Factory, ID2D1PathGeometry, ID2D1RenderTarget,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_SMALL, D2D1_CAP_STYLE_ROUND, D2D1_COMBINE_MODE_INTERSECT,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_LINE_JOIN_ROUND, D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Factory, ID2D1PathGeometry,
+    ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1StrokeStyle,
+};
+use windows::Win32::Graphics::DirectWrite::{
+    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_WEIGHT_BOLD, DWriteCreateFactory, IDWriteFactory, IDWriteTextLayout,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Imaging::{
@@ -25,10 +33,10 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     STATFLAG_NONAME, STREAM_SEEK_SET,
 };
-use windows::core::Result;
+use windows::core::{HSTRING, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::nucleo::ModeloWidget;
+use crate::nucleo::{Indicador, ModeloWidget, TipoDispositivo, Tramo};
 
 /// Tema de la barra de tareas (no el de las aplicaciones).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +53,18 @@ impl Tema {
             Tema::Claro => rgb(0x1A1A1A),
         }
     }
+}
+
+/// Color del relleno de la Pila en cada Tramo (tabla de la ficha de diseño).
+fn color_tramo(tramo: Tramo) -> D2D1_COLOR_F {
+    rgb(match tramo {
+        Tramo::Esmeralda => 0x10B981,
+        Tramo::Lima => 0x84CC16,
+        Tramo::Amarillo => 0xD4C13A,
+        Tramo::Ambar => 0xF59E0B,
+        Tramo::Naranja => 0xF97316,
+        Tramo::Rojo => 0xEF4444,
+    })
 }
 
 /// Imagen BGRA de 8 bits por canal con alfa premultiplicado, fila a fila sin relleno.
@@ -68,21 +88,92 @@ const LADO_JARRA: f32 = 20.0;
 /// Hueco a izquierda y derecha del contenido (zona de clic, separación de la bandeja).
 const MARGEN: f32 = 6.0;
 
+/// Indicador: [icono] [Pila] [Nivel], con estas separaciones.
+const LADO_ICONO: f32 = 16.0;
+const ANCHO_PILA: f32 = 28.0;
+const SEPARACION_INTERNA: f32 = 5.0;
+const SEPARACION_ENTRE_INDICADORES: f32 = 18.0;
+
+/// La Pila se dibuja en las unidades de `battery.svg` (30×15) y se escala a [`ANCHO_PILA`].
+const UNIDADES_PILA: (f32, f32) = (30.0, 15.0);
+/// Opacidad del contorno y el borne de la Pila.
+const OPACIDAD_CONTORNO_PILA: f32 = 0.55;
+/// Los iconos de Dispositivo se dibujan en una rejilla de 24×24 (como Tabler) y se
+/// escalan a [`LADO_ICONO`].
+const UNIDADES_ICONO: f32 = 24.0;
+/// Trazo de los iconos en unidades de la rejilla: el de Tabler outline (≈1,3 px a 16 px).
+const TRAZO_ICONO: f32 = 2.0;
+/// Tamaño del Nivel (negrita 700).
+const TAMANO_NIVEL: f32 = 13.0;
+/// Fuente de la barra de Windows 11, con la de Windows 10 de reserva.
+const FUENTES: [&str; 2] = ["Segoe UI Variable Text", "Segoe UI"];
+
 const ZUMO: u32 = 0xEF9F27;
 /// Grosor del contorno de la jarra, en unidades del lienzo de 32×32.
 const TRAZO_JARRA: f32 = 1.8;
 
-/// Fábricas de Direct2D y WIC. Vive en un único hilo.
+/// Fábricas de Direct2D, DirectWrite y WIC. Vive en un único hilo.
 pub struct Pintor {
     d2d: ID2D1Factory,
+    dwrite: IDWriteFactory,
     wic: IWICImagingFactory,
+    /// Familia de fuente del Nivel (la primera de [`FUENTES`] que esté instalada).
+    fuente: HSTRING,
+}
+
+/// Texto preparado para dibujar, con su caja de tinta (lo que de verdad se pinta)
+/// relativa al origen del texto, en píxeles.
+struct Texto {
+    layout: IDWriteTextLayout,
+    tinta_izquierda: f32,
+    tinta_arriba: f32,
+    tinta_ancho: f32,
+    tinta_alto: f32,
 }
 
 impl Pintor {
     pub fn nuevo() -> Result<Self> {
         let wic = fabrica_wic()?;
-        let d2d = unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)? };
-        Ok(Self { d2d, wic })
+        unsafe {
+            let d2d = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
+            let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            let fuente = elegir_fuente(&dwrite);
+            Ok(Self {
+                d2d,
+                dwrite,
+                wic,
+                fuente,
+            })
+        }
+    }
+
+    /// Prepara el texto del Nivel ("NN%") a la `escala` dada.
+    fn texto_nivel(&self, nivel: u8, escala: f32) -> Result<Texto> {
+        // Caja de maquetación holgada: la tinta se mide como lo que sobresale de ella.
+        const CAJA: f32 = 1000.0;
+        unsafe {
+            let formato = self.dwrite.CreateTextFormat(
+                &self.fuente,
+                None,
+                DWRITE_FONT_WEIGHT_BOLD,
+                DWRITE_FONT_STYLE_NORMAL,
+                DWRITE_FONT_STRETCH_NORMAL,
+                TAMANO_NIVEL * escala,
+                w!("es-es"),
+            )?;
+            let texto: Vec<u16> = format!("{nivel}%").encode_utf16().collect();
+            let layout = self.dwrite.CreateTextLayout(&texto, &formato, CAJA, CAJA)?;
+            let sobresale = layout.GetOverhangMetrics()?;
+            let tinta_izquierda = -sobresale.left;
+            let tinta_arriba = -sobresale.top;
+            Ok(Texto {
+                layout,
+                tinta_izquierda,
+                tinta_arriba,
+                tinta_ancho: CAJA + sobresale.right - tinta_izquierda,
+                tinta_alto: CAJA + sobresale.bottom - tinta_arriba,
+            })
+        }
     }
 
     /// Dibuja el Widget a la `escala` dada, con `alto` píxeles (el alto de la barra).
@@ -102,6 +193,286 @@ impl Pintor {
                 let y = ((alto as f32 - lado_px) / 2.0).round();
                 self.pintar(ancho, alto, |rt| self.jarra(rt, x, y, lado_px, tema))
             }
+            ModeloWidget::Indicadores(indicadores) => {
+                self.dibujar_indicadores(indicadores, tema, escala, alto)
+            }
+        }
+    }
+
+    /// Fila de Indicadores de izquierda a derecha, centrada en vertical.
+    /// Las posiciones se redondean a píxeles enteros para que el dibujo sea nítido.
+    fn dibujar_indicadores(
+        &self,
+        indicadores: &[Indicador],
+        tema: Tema,
+        escala: f32,
+        alto: u32,
+    ) -> Result<Imagen> {
+        let centro = alto as f32 / 2.0;
+        let unidad_pila = ANCHO_PILA / UNIDADES_PILA.0 * escala;
+        let alto_pila = UNIDADES_PILA.1 * unidad_pila;
+
+        struct Colocado<'a> {
+            indicador: &'a Indicador,
+            icono_x: f32,
+            pila_x: f32,
+            texto: Texto,
+            /// Origen del texto: su tinta empieza en `texto_x` y queda centrada en vertical.
+            texto_origen: Vector2,
+        }
+
+        let lado_icono = LADO_ICONO * escala;
+        let icono_y = (centro - lado_icono / 2.0).round();
+
+        let mut x = (MARGEN * escala).round();
+        let mut fin = x;
+        let mut colocados = Vec::with_capacity(indicadores.len());
+        for indicador in indicadores {
+            let icono_x = x;
+            let pila_x = (x + (LADO_ICONO + SEPARACION_INTERNA) * escala).round();
+            let texto_x = (pila_x + (ANCHO_PILA + SEPARACION_INTERNA) * escala).round();
+            let texto = self.texto_nivel(indicador.nivel, escala)?;
+            let texto_origen = punto(
+                texto_x - texto.tinta_izquierda,
+                (centro - texto.tinta_alto / 2.0 - texto.tinta_arriba).round(),
+            );
+            fin = texto_x + texto.tinta_ancho;
+            x = (fin + SEPARACION_ENTRE_INDICADORES * escala).round();
+            colocados.push(Colocado {
+                indicador,
+                icono_x,
+                pila_x,
+                texto,
+                texto_origen,
+            });
+        }
+        let ancho = (fin + MARGEN * escala).ceil() as u32;
+
+        self.pintar(ancho, alto, |rt| unsafe {
+            let pila_y = (centro - alto_pila / 2.0).round();
+            let color_texto = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
+            let trazo = self.trazo_redondeado()?;
+            for c in &colocados {
+                let tipo = c.indicador.tipo;
+                self.icono(
+                    rt,
+                    c.icono_x,
+                    icono_y,
+                    lado_icono,
+                    tipo,
+                    &color_texto,
+                    &trazo,
+                )?;
+                self.pila(rt, c.pila_x, pila_y, unidad_pila, c.indicador, tema)?;
+                rt.DrawTextLayout(
+                    c.texto_origen,
+                    &c.texto.layout,
+                    &color_texto,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// Estilo de trazo con remates y uniones redondeados (jarra e iconos).
+    fn trazo_redondeado(&self) -> Result<ID2D1StrokeStyle> {
+        unsafe {
+            self.d2d.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    lineJoin: D2D1_LINE_JOIN_ROUND,
+                    miterLimit: 10.0,
+                    ..Default::default()
+                },
+                None,
+            )
+        }
+    }
+
+    /// Icono de trazo fino del tipo de Dispositivo (geometría de Tabler outline, rejilla
+    /// de 24×24) en un cuadrado de `lado` px con la esquina en (x, y), con el `pincel`
+    /// del color del texto de la barra.
+    #[allow(clippy::too_many_arguments)]
+    fn icono(
+        &self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        lado: f32,
+        tipo: TipoDispositivo,
+        pincel: &ID2D1SolidColorBrush,
+        trazo: &ID2D1StrokeStyle,
+    ) -> Result<()> {
+        unsafe {
+            rt.SetTransform(&transformacion(x, y, lado / UNIDADES_ICONO));
+            let caja = |izquierda, arriba, derecha, abajo, radio| {
+                rt.DrawRoundedRectangle(
+                    &redondeado(izquierda, arriba, derecha, abajo, radio),
+                    pincel,
+                    TRAZO_ICONO,
+                    trazo,
+                );
+            };
+            let linea = |x0, y0, x1, y1| {
+                rt.DrawLine(punto(x0, y0), punto(x1, y1), pincel, TRAZO_ICONO, trazo);
+            };
+            // Los "puntos" de Tabler (l0 .01 con remate redondo): círculos del grosor del trazo.
+            let punto_relleno = |cx, cy| {
+                rt.FillEllipse(
+                    &D2D1_ELLIPSE {
+                        point: punto(cx, cy),
+                        radiusX: TRAZO_ICONO / 2.0,
+                        radiusY: TRAZO_ICONO / 2.0,
+                    },
+                    pincel,
+                );
+            };
+
+            match tipo {
+                TipoDispositivo::Cascos => {
+                    // headphones: dos almohadillas y la diadema M4 15 v-3 a8 8 0 0 1 16 0 v3
+                    caja(4.0, 13.0, 9.0, 20.0, 2.0);
+                    caja(15.0, 13.0, 20.0, 20.0, 2.0);
+                    let diadema = self.d2d.CreatePathGeometry()?;
+                    let sink = diadema.Open()?;
+                    sink.BeginFigure(punto(4.0, 15.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                    sink.AddLine(punto(4.0, 12.0));
+                    sink.AddArc(&D2D1_ARC_SEGMENT {
+                        point: punto(20.0, 12.0),
+                        size: D2D_SIZE_F {
+                            width: 8.0,
+                            height: 8.0,
+                        },
+                        rotationAngle: 0.0,
+                        sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                        arcSize: D2D1_ARC_SIZE_SMALL,
+                    });
+                    sink.AddLine(punto(20.0, 15.0));
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    rt.DrawGeometry(&diadema, pincel, TRAZO_ICONO, trazo);
+                }
+                TipoDispositivo::Raton => {
+                    // mouse: cuerpo y rueda.
+                    caja(6.0, 3.0, 18.0, 21.0, 4.0);
+                    linea(12.0, 7.0, 12.0, 11.0);
+                }
+                TipoDispositivo::Teclado => {
+                    // keyboard: marco, dos filas de teclas y la barra espaciadora.
+                    caja(2.0, 6.0, 22.0, 18.0, 2.0);
+                    for tecla in [6.0, 10.0, 14.0, 18.0] {
+                        punto_relleno(tecla, 10.0);
+                    }
+                    punto_relleno(6.0, 14.0);
+                    punto_relleno(18.0, 14.0);
+                    linea(10.0, 14.0, 14.0, 14.0);
+                }
+                TipoDispositivo::Mando => {
+                    // device-gamepad: cuerpo, cruceta y dos botones.
+                    caja(2.0, 6.0, 22.0, 18.0, 2.0);
+                    linea(6.0, 12.0, 10.0, 12.0);
+                    linea(8.0, 10.0, 8.0, 14.0);
+                    punto_relleno(15.0, 11.0);
+                    punto_relleno(18.0, 13.0);
+                }
+                TipoDispositivo::Generico => {
+                    // bluetooth: M7 8 l10 8 l-5 4 v-16 l5 4 l-10 8
+                    let runa = self.d2d.CreatePathGeometry()?;
+                    let sink = runa.Open()?;
+                    sink.BeginFigure(punto(7.0, 8.0), D2D1_FIGURE_BEGIN_HOLLOW);
+                    for (px, py) in [
+                        (17.0, 16.0),
+                        (12.0, 20.0),
+                        (12.0, 4.0),
+                        (17.0, 8.0),
+                        (7.0, 16.0),
+                    ] {
+                        sink.AddLine(punto(px, py));
+                    }
+                    sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                    sink.Close()?;
+                    rt.DrawGeometry(&runa, pincel, TRAZO_ICONO, trazo);
+                }
+            }
+
+            rt.SetTransform(&Matrix3x2::identity());
+            Ok(())
+        }
+    }
+
+    /// Pila variante 5 "contorno tenue" (`battery.svg`, unidades 30×15) con la esquina en
+    /// (x, y) px: contorno y borne tenues del color del tema, relleno sólido del Tramo
+    /// proporcional al Nivel (mínimo visible 1,5 unidades).
+    fn pila(
+        &self,
+        rt: &ID2D1RenderTarget,
+        x: f32,
+        y: f32,
+        unidad: f32,
+        indicador: &Indicador,
+        tema: Tema,
+    ) -> Result<()> {
+        unsafe {
+            rt.SetTransform(&transformacion(x, y, unidad));
+            let mut color = tema.color_texto();
+            color.a = OPACIDAD_CONTORNO_PILA;
+            let contorno = rt.CreateSolidColorBrush(&color, None)?;
+            let relleno = rt.CreateSolidColorBrush(&color_tramo(indicador.tramo), None)?;
+
+            // Cuerpo: rect x0.6 y0.6 w25.4 h13.8 rx3, trazo 1.2.
+            rt.DrawRoundedRectangle(&redondeado(0.6, 0.6, 26.0, 14.4, 3.0), &contorno, 1.2, None);
+
+            // Borne: M27.2 5.1 h0.6 a1.6 1.6 0 0 1 1.6 1.6 v1.6 a1.6 1.6 0 0 1 -1.6 1.6 h-0.6 Z
+            let borne = self.d2d.CreatePathGeometry()?;
+            let sink = borne.Open()?;
+            let arco = |hasta: Vector2| D2D1_ARC_SEGMENT {
+                point: hasta,
+                size: D2D_SIZE_F {
+                    width: 1.6,
+                    height: 1.6,
+                },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: D2D1_ARC_SIZE_SMALL,
+            };
+            sink.BeginFigure(punto(27.2, 5.1), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(punto(27.8, 5.1));
+            sink.AddArc(&arco(punto(29.4, 6.7)));
+            sink.AddLine(punto(29.4, 8.3));
+            sink.AddArc(&arco(punto(27.8, 9.9)));
+            sink.AddLine(punto(27.2, 9.9));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            rt.FillGeometry(&borne, &contorno, None);
+
+            // Relleno: rect desde (2.4, 2.4) de alto 10.2 y ancho max(1.5, 21.8·Nivel/100),
+            // recortado por el hueco interior redondeado (rx 0.9).
+            let ancho = (21.8 * indicador.nivel as f32 / 100.0).max(1.5);
+            let hueco = self
+                .d2d
+                .CreateRoundedRectangleGeometry(&redondeado(2.4, 2.4, 24.2, 12.6, 0.9))?;
+            let relleno_nivel = self.d2d.CreateRectangleGeometry(&D2D_RECT_F {
+                left: 2.4,
+                top: 2.4,
+                right: 2.4 + ancho,
+                bottom: 12.6,
+            })?;
+            let forma = self.d2d.CreatePathGeometry()?;
+            let sink = forma.Open()?;
+            hueco.CombineWithGeometry(
+                &relleno_nivel,
+                D2D1_COMBINE_MODE_INTERSECT,
+                None,
+                0.01,
+                &sink,
+            )?;
+            sink.Close()?;
+            rt.FillGeometry(&forma, &relleno, None);
+
+            rt.SetTransform(&Matrix3x2::identity());
+            Ok(())
         }
     }
 
@@ -138,6 +509,8 @@ impl Pintor {
             let rt = self
                 .d2d
                 .CreateWicBitmapRenderTarget(&bitmap, &propiedades)?;
+            // Sin ClearType: sobre fondo transparente solo vale el suavizado en grises.
+            rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rt.BeginDraw();
             rt.Clear(Some(&D2D1_COLOR_F::default()));
             let resultado = dibujo(&rt);
@@ -159,28 +532,11 @@ impl Pintor {
     /// con la esquina en (x, y). Contorno del color del tema, trazo 1,8, zumo `#EF9F27`.
     fn jarra(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, lado: f32, tema: Tema) -> Result<()> {
         unsafe {
-            let unidad = lado / 32.0;
-            rt.SetTransform(&Matrix3x2 {
-                M11: unidad,
-                M12: 0.0,
-                M21: 0.0,
-                M22: unidad,
-                M31: x,
-                M32: y,
-            });
+            rt.SetTransform(&transformacion(x, y, lado / 32.0));
 
             let zumo = rt.CreateSolidColorBrush(&rgb(ZUMO), None)?;
             let contorno = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
-            let trazo = self.d2d.CreateStrokeStyle(
-                &D2D1_STROKE_STYLE_PROPERTIES {
-                    startCap: D2D1_CAP_STYLE_ROUND,
-                    endCap: D2D1_CAP_STYLE_ROUND,
-                    lineJoin: D2D1_LINE_JOIN_ROUND,
-                    miterLimit: 10.0,
-                    ..Default::default()
-                },
-                None,
-            )?;
+            let trazo = self.trazo_redondeado()?;
 
             // Zumo: M8.4 14 L21.6 14 L21 27 L9 27 Z
             let liquido = self.poligono(&[(8.4, 14.0), (21.6, 14.0), (21.0, 27.0), (9.0, 27.0)])?;
@@ -231,6 +587,37 @@ impl Pintor {
     }
 }
 
+/// Escala uniforme `unidad` y traslado a (x, y).
+fn transformacion(x: f32, y: f32, unidad: f32) -> Matrix3x2 {
+    Matrix3x2 {
+        M11: unidad,
+        M12: 0.0,
+        M21: 0.0,
+        M22: unidad,
+        M31: x,
+        M32: y,
+    }
+}
+
+fn redondeado(
+    izquierda: f32,
+    arriba: f32,
+    derecha: f32,
+    abajo: f32,
+    radio: f32,
+) -> D2D1_ROUNDED_RECT {
+    D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F {
+            left: izquierda,
+            top: arriba,
+            right: derecha,
+            bottom: abajo,
+        },
+        radiusX: radio,
+        radiusY: radio,
+    }
+}
+
 fn punto(x: f32, y: f32) -> Vector2 {
     Vector2 { X: x, Y: y }
 }
@@ -243,6 +630,32 @@ fn rgb(hex: u32) -> D2D1_COLOR_F {
         b: canal(0),
         a: 1.0,
     }
+}
+
+/// La primera familia de [`FUENTES`] instalada en el sistema.
+fn elegir_fuente(dwrite: &IDWriteFactory) -> HSTRING {
+    let instalada = |nombre: &HSTRING| unsafe {
+        let mut coleccion = None;
+        if dwrite
+            .GetSystemFontCollection(&mut coleccion, false)
+            .is_err()
+        {
+            return false;
+        }
+        let Some(coleccion) = coleccion else {
+            return false;
+        };
+        let (mut indice, mut existe) = (0, Default::default());
+        coleccion
+            .FindFamilyName(nombre, &mut indice, &mut existe)
+            .is_ok()
+            && existe.as_bool()
+    };
+    FUENTES
+        .into_iter()
+        .map(HSTRING::from)
+        .find(instalada)
+        .unwrap_or_else(|| HSTRING::from(FUENTES[FUENTES.len() - 1]))
 }
 
 fn fabrica_wic() -> Result<IWICImagingFactory> {
