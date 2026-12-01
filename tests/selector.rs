@@ -11,7 +11,10 @@ use juice::selector::{
 #[test]
 fn el_nombre_corto_es_el_de_la_interfaz_entre_parentesis() {
     assert_eq!(nombre_corto("Auriculares (Pixel Buds)"), "Pixel Buds");
-    assert_eq!(nombre_corto("Auriculares (1MORE SonoFlow)"), "1MORE SonoFlow");
+    assert_eq!(
+        nombre_corto("Auriculares (1MORE SonoFlow)"),
+        "1MORE SonoFlow"
+    );
 }
 
 #[test]
@@ -43,7 +46,10 @@ fn el_nombre_corto_no_se_recorta_la_barra_lo_desvanece() {
         nombre_corto("Auriculares (Logitech G Pro X Wireless)"),
         "Logitech G Pro X Wireless"
     );
-    assert_eq!(nombre_corto("Auriculares ( Cascos ágiles ñandú )"), "Cascos ágiles ñandú");
+    assert_eq!(
+        nombre_corto("Auriculares ( Cascos ágiles ñandú )"),
+        "Cascos ágiles ñandú"
+    );
 }
 
 // ---------- Tipo de Salida ----------

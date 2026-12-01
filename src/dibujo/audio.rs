@@ -9,20 +9,22 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
     D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
-use windows::core::Interface;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD,
 };
+use windows::core::Interface;
 use windows::core::Result;
 use windows_numerics::Vector2;
 
 use super::emergentes::{Caja, Emergente, MARCA, escribir, grosor_borde, paleta};
 use super::{
-    Pintor, TRAZO_ICONO, Tema, Texto, ZUMO, parametros_capa, punto, redondeado, rgb, rgba,
+    AspectoSelector, Pintor, TRAZO_ICONO, Tema, Texto, ZUMO, parametros_capa, punto, redondeado,
+    rgb, rgba, transformacion_actual,
 };
 use crate::nucleo::TipoDispositivo;
 use crate::selector::{ModeloDesplegable, ModeloSelector, TipoSalida};
+use windows_numerics::Matrix3x2;
 
 // ---------- Medidas (DIP) ----------
 
@@ -198,7 +200,8 @@ impl Pintor {
         &self,
         rt: &ID2D1RenderTarget,
         s: &SelectorColocado,
-        _escala: f32,
+        aspecto: &AspectoSelector,
+        escala: f32,
         tema: Tema,
     ) -> Result<()> {
         unsafe {
@@ -214,16 +217,37 @@ impl Pintor {
             let (x, y, lado) = s.flecha;
             self.trazos(rt, FLECHA_SALIDA, x, y, lado, TRAZO_ICONO, &flecha)?;
 
-            let silenciado = s.modelo.silenciado;
-            let capa = if silenciado {
+            // Silenciado: icono y nombre atenuados, fundiéndose (M12).
+            let silencio = aspecto.silencio.clamp(0.0, 1.0);
+            let opacidad = 1.0 - (1.0 - OPACIDAD_SILENCIADO) * silencio;
+            let capa = if opacidad < 0.999 {
                 let capa = rt.CreateLayer(None)?;
-                rt.PushLayer(&parametros_capa(OPACIDAD_SILENCIADO), &capa);
+                rt.PushLayer(&parametros_capa(opacidad), &capa);
                 Some(capa)
             } else {
                 None
             };
             let (x, y, lado) = s.icono;
+            let base = transformacion_actual(rt);
+            if aspecto.rebote != 1.0 {
+                let centro = punto(x + lado / 2.0, y + lado / 2.0);
+                let k = aspecto.rebote;
+                rt.SetTransform(&(Matrix3x2::scale_around(k, k, centro) * base));
+            }
             self.icono_salida(rt, x, y, lado, s.modelo.tipo, &texto, TRAZO_ICONO)?;
+            rt.SetTransform(&base);
+            // Nombre recién cambiado (M13): entra con un fundido subiendo 3 px.
+            let entrada = aspecto.nombre.clamp(0.0, 1.0);
+            let capa_nombre = if entrada < 0.999 {
+                let capa = rt.CreateLayer(None)?;
+                rt.PushLayer(&parametros_capa(entrada), &capa);
+                rt.SetTransform(
+                    &(Matrix3x2::translation(0.0, (3.0 * escala * (1.0 - entrada)).round()) * base),
+                );
+                Some(capa)
+            } else {
+                None
+            };
             let desvanecido = if s.nombre_cortado {
                 let (desde, hasta) = s.nombre_caja;
                 let paradas = [
@@ -272,6 +296,10 @@ impl Pintor {
             if desvanecido.is_some() {
                 rt.PopLayer();
             }
+            if capa_nombre.is_some() {
+                rt.SetTransform(&base);
+                rt.PopLayer();
+            }
             if capa.is_some() {
                 rt.PopLayer();
             }
@@ -284,7 +312,7 @@ impl Pintor {
                 None,
             )?;
             rt.FillRectangle(&s.linea, &fondo);
-            let lleno = ((s.linea.right - s.linea.left) * s.modelo.fraccion()).round();
+            let lleno = ((s.linea.right - s.linea.left) * aspecto.fraccion.clamp(0.0, 1.0)).round();
             if lleno > 0.0 {
                 let zumo = rt.CreateSolidColorBrush(&rgb(ZUMO), None)?;
                 rt.FillRectangle(
@@ -553,8 +581,11 @@ impl Pintor {
                 ),
                 &fondo,
             );
-            let mando_x =
-                (desde + (hasta - desde) * f32::from(modelo.volumen.min(100)) / 100.0).round();
+            let volumen = aspecto
+                .volumen
+                .unwrap_or_else(|| f32::from(modelo.volumen))
+                .clamp(0.0, 100.0);
+            let mando_x = (desde + (hasta - desde) * volumen / 100.0).round();
             let opacidad = if modelo.silenciado {
                 OPACIDAD_DESLIZADOR_SILENCIADO
             } else {
@@ -581,9 +612,8 @@ impl Pintor {
                 radiusX: r,
                 radiusY: r,
             };
-            let radio_mando = (RADIO_MANDO_REPOSO
-                + (RADIO_MANDO_ACTIVO - RADIO_MANDO_REPOSO) * activo)
-                * s;
+            let radio_mando =
+                (RADIO_MANDO_REPOSO + (RADIO_MANDO_ACTIVO - RADIO_MANDO_REPOSO) * activo) * s;
             if activo > 0.0 {
                 let halo = rt.CreateSolidColorBrush(&rgba(ZUMO, OPACIDAD_HALO * activo), None)?;
                 let radio_halo = radio_mando + (RADIO_HALO * s - radio_mando) * activo;
@@ -621,29 +651,52 @@ impl Pintor {
                 &separador,
             );
 
+            // Fondo de la fila resaltada (o a medio camino entre dos).
+            let fondo_fila = match aspecto.resalte {
+                Some(posicion) => Some(posicion),
+                None => resaltada
+                    .and_then(|i| filas.get(i))
+                    .map(|f| (y0 + f.start, 1.0)),
+            };
+            if let Some((arriba, opacidad)) = fondo_fila
+                && opacidad > 0.0
+            {
+                let pincel = rt.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        a: colores.hover.a * opacidad.min(1.0),
+                        ..colores.hover
+                    },
+                    None,
+                )?;
+                rt.FillRoundedRectangle(
+                    &redondeado(
+                        izquierda,
+                        arriba,
+                        izquierda + contenido,
+                        arriba + px(ALTO_FILA),
+                        px(RADIO_FILA),
+                    ),
+                    &pincel,
+                );
+            }
+            // La ✓ de la Salida actual, o deslizándose hacia ella.
+            let fila_actual = modelo.entradas.iter().position(|e| e.actual);
+            let marca = aspecto
+                .marca
+                .or_else(|| fila_actual.and_then(|i| filas.get(i)).map(|f| y0 + f.start));
+            if let Some(arriba) = marca {
+                let zumo = rt.CreateSolidColorBrush(&rgb(ZUMO), None)?;
+                let y_icono = arriba + ((px(ALTO_FILA) - icono) / 2.0).round();
+                let x = izquierda + lateral;
+                self.trazos(rt, &[MARCA], x, y_icono, icono, TRAZO_MARCA, &zumo)?;
+            }
             for (i, ((entrada, fila), nombre)) in
                 modelo.entradas.iter().zip(&filas).zip(&nombres).enumerate()
             {
                 let arriba = y0 + fila.start;
                 let alto_fila = fila.end - fila.start;
-                if resaltada == Some(i) {
-                    rt.FillRoundedRectangle(
-                        &redondeado(
-                            izquierda,
-                            arriba,
-                            izquierda + contenido,
-                            arriba + alto_fila,
-                            px(RADIO_FILA),
-                        ),
-                        &hover,
-                    );
-                }
                 let mut x = izquierda + lateral;
                 let y_icono = arriba + ((alto_fila - icono) / 2.0).round();
-                if entrada.actual {
-                    let zumo = rt.CreateSolidColorBrush(&rgb(ZUMO), None)?;
-                    self.trazos(rt, &[MARCA], x, y_icono, icono, TRAZO_MARCA, &zumo)?;
-                }
                 x += icono + px(SEPARACION);
                 self.icono_salida(rt, x, y_icono, icono, entrada.tipo, &texto, TRAZO_MENU)?;
                 x += icono + px(SEPARACION);
@@ -731,6 +784,13 @@ impl Pintor {
 pub struct AspectoDesplegable {
     /// Mando del deslizador: 0 en reposo, 1 activo (ratón encima o arrastrando).
     pub mando: f32,
+    /// Fondo de la fila resaltada a medio camino: (fila de arriba en la imagen, opacidad).
+    /// Si no se da, va sobre la fila de `resalte`.
+    pub resalte: Option<(f32, f32)>,
+    /// Fila de arriba (en la imagen) de la ✓ mientras se desliza a otra Salida.
+    pub marca: Option<f32>,
+    /// Volumen que enseña el deslizador mientras va hacia el de verdad.
+    pub volumen: Option<f32>,
 }
 
 /// Qué hay bajo el puntero en el desplegable.

@@ -64,7 +64,10 @@ fn iniciar_con_windows_lleva_su_propio_icono() {
 #[test]
 fn los_submenus_de_ocultos_dicen_que_estan_vacios() {
     let menu = menu_general(&Preferencias::default(), false);
-    assert_eq!(opcion_con_texto(&menu, "Dispositivos ocultos").vacia, "Ninguno");
+    assert_eq!(
+        opcion_con_texto(&menu, "Dispositivos ocultos").vacia,
+        "Ninguno"
+    );
     assert_eq!(opcion_con_texto(&menu, "Salidas ocultas").vacia, "Ninguna");
 }
 
@@ -114,7 +117,10 @@ fn salida_de_audio_esta_encendida_mientras_se_ve_el_selector() {
         ..Preferencias::default()
     };
     let menu = menu_general(&oculto, false);
-    assert_eq!(opcion_con_texto(&menu, "Salida de audio").interruptor, Some(false));
+    assert_eq!(
+        opcion_con_texto(&menu, "Salida de audio").interruptor,
+        Some(false)
+    );
 }
 
 #[test]

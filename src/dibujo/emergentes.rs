@@ -25,7 +25,7 @@ use windows_numerics::Matrix3x2;
 
 use super::{
     Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, color_relleno, punto, redondeado,
-    rgba, transformacion,
+    rgba, transformacion, transformacion_actual,
 };
 use crate::menu::{Elemento, IconoMenu, Menu};
 use crate::nucleo::{Indicador, TipoDispositivo};
@@ -145,11 +145,15 @@ pub(super) struct Paleta {
     pub(super) texto: D2D1_COLOR_F,
     pub(super) suave: D2D1_COLOR_F,
     pub(super) hover: D2D1_COLOR_F,
+    /// Fondo de una opción mientras se mantiene pulsada (E6).
+    pub(super) pulsado: D2D1_COLOR_F,
     pub(super) separador: D2D1_COLOR_F,
     /// Opacidad de las sombras negras cercana y lejana.
     pub(super) sombra: (f32, f32),
     /// Filo de luz en el borde de arriba (solo en oscuro).
     pub(super) filo: Option<D2D1_COLOR_F>,
+    /// Opacidad de la superficie sobre el fondo acrílico.
+    pub(super) acrilico: f32,
 }
 
 pub(super) fn paleta(tema: Tema) -> Paleta {
@@ -160,9 +164,11 @@ pub(super) fn paleta(tema: Tema) -> Paleta {
             texto: rgba(0xF5F5F5, 1.0),
             suave: rgba(0xB4B4B4, 1.0),
             hover: rgba(0xFFFFFF, 0.07),
+            pulsado: rgba(0xFFFFFF, 0.11),
             separador: rgba(0xFFFFFF, 0.09),
             sombra: (0.28, 0.42),
             filo: Some(rgba(0xFFFFFF, 0.05)),
+            acrilico: 0.74,
         },
         Tema::Claro => Paleta {
             superficie: rgba(0xFFFFFF, 1.0),
@@ -170,9 +176,11 @@ pub(super) fn paleta(tema: Tema) -> Paleta {
             texto: rgba(0x1A1A1A, 1.0),
             suave: rgba(0x5C5C5C, 1.0),
             hover: rgba(0x000000, 0.05),
+            pulsado: rgba(0x000000, 0.085),
             separador: rgba(0x000000, 0.08),
             sombra: (0.08, 0.16),
             filo: None,
+            acrilico: 0.72,
         },
     }
 }
@@ -286,7 +294,7 @@ impl Pintor {
                         x,
                         y + ((alto_2 - alto_pila) / 2.0).round(),
                         ancho_pila / UNIDADES_PILA.0,
-                        indicador.nivel,
+                        f32::from(indicador.nivel),
                         color_relleno(indicador.tramo, indicador.atenuado),
                         tema,
                     )?;
@@ -336,6 +344,21 @@ impl Pintor {
         &self,
         menu: &Menu,
         resaltada: Option<usize>,
+        tema: Tema,
+        escala: f32,
+    ) -> Result<MenuDibujado> {
+        let aspecto = AspectoMenu {
+            resalte: resaltada.map(ResalteMenu::Fila),
+            ..AspectoMenu::default()
+        };
+        self.dibujar_menu_con(menu, &aspecto, tema, escala)
+    }
+
+    /// Como [`Pintor::dibujar_menu`], con el `aspecto` de un momento de sus animaciones.
+    pub fn dibujar_menu_con(
+        &self,
+        menu: &Menu,
+        aspecto: &AspectoMenu,
         tema: Tema,
         escala: f32,
     ) -> Result<MenuDibujado> {
@@ -443,7 +466,6 @@ impl Pintor {
             caja_superficie = Some((x0, y0));
             let texto = rt.CreateSolidColorBrush(&colores.texto, None)?;
             let suave = rt.CreateSolidColorBrush(&colores.suave, None)?;
-            let hover = rt.CreateSolidColorBrush(&colores.hover, None)?;
             let separador = rt.CreateSolidColorBrush(&colores.separador, None)?;
             let trazo = self.trazo_redondeado()?;
             let izquierda = x0 + x_contenido;
@@ -473,10 +495,42 @@ impl Pintor {
                     x_pila,
                     y + ((alto_linea - alto_pila) / 2.0).round(),
                     ancho_pila / UNIDADES_PILA.0,
-                    c.nivel,
+                    f32::from(c.nivel),
                     color_relleno(c.tramo, c.atenuado),
                     tema,
                 )?;
+            }
+
+            // El resalte: sobre una opción, o a medio camino entre dos.
+            let resalte = match aspecto.resalte {
+                Some(ResalteMenu::Fila(i)) => match (menu.opcion_elegible(i), filas.get(i)) {
+                    (Some(_), Some(Some(f))) => Some((y0 + f.start, 1.0)),
+                    _ => None,
+                },
+                Some(ResalteMenu::Posicion { arriba, opacidad }) => Some((arriba, opacidad)),
+                None => None,
+            };
+            if let Some((arriba, opacidad)) = resalte
+                && opacidad > 0.0
+            {
+                let color = mezclar(colores.hover, colores.pulsado, aspecto.pulsado);
+                let pincel = rt.CreateSolidColorBrush(
+                    &D2D1_COLOR_F {
+                        a: color.a * opacidad.min(1.0),
+                        ..color
+                    },
+                    None,
+                )?;
+                rt.FillRoundedRectangle(
+                    &redondeado(
+                        izquierda,
+                        arriba,
+                        izquierda + contenido,
+                        arriba + px(ALTO_OPCION),
+                        px(RADIO_OPCION),
+                    ),
+                    &pincel,
+                );
             }
 
             for &y in &separadores {
@@ -504,18 +558,6 @@ impl Pintor {
                 };
                 let arriba = y0 + fila.start;
                 let alto_fila = fila.end - fila.start;
-                if resaltada == Some(i) && o.habilitada {
-                    rt.FillRoundedRectangle(
-                        &redondeado(
-                            izquierda,
-                            arriba,
-                            izquierda + contenido,
-                            arriba + alto_fila,
-                            px(RADIO_OPCION),
-                        ),
-                        &hover,
-                    );
-                }
                 let pincel = if o.habilitada { &texto } else { &suave };
                 let icono = px(ICONO_OPCION);
                 let x = izquierda + px(RELLENO_OPCION);
@@ -527,11 +569,21 @@ impl Pintor {
                 } else if let IconoMenu::Salida(tipo) = o.icono {
                     self.icono_salida(rt, x, y_icono, icono, tipo, pincel, TRAZO_MENU)?;
                 } else {
-                    self.trazos(rt, trazados(o.icono), x, y_icono, icono, TRAZO_MENU, pincel)?;
+                    let grados = match aspecto.giro {
+                        Some((j, g)) if j == i => g,
+                        _ => 0.0,
+                    };
+                    let t = trazados(o.icono);
+                    self.trazos_girados(rt, t, x, y_icono, icono, TRAZO_MENU, pincel, grados)?;
                 }
                 let x_texto = x + icono + px(SEPARACION_ICONO_OPCION);
                 escribir(rt, t, x_texto, arriba, alto_fila, pincel);
                 let derecha = izquierda + contenido - px(RELLENO_OPCION);
+                let a_medias = aspecto.interruptores.iter().find(|(j, _)| *j == i);
+                let d = match (d, a_medias) {
+                    (Derecha::Interruptor(_), Some(&(_, p))) => &Derecha::Interruptor(p),
+                    _ => d,
+                };
                 self.pintar_derecha(rt, d, derecha, arriba, alto_fila, s, &colores)?;
             }
             Ok(())
@@ -595,7 +647,14 @@ impl Pintor {
             match d {
                 Derecha::Nada => {}
                 Derecha::Vacia(texto) => {
-                    escribir(rt, texto, derecha - texto.ancho.ceil(), arriba, alto, &suave);
+                    escribir(
+                        rt,
+                        texto,
+                        derecha - texto.ancho.ceil(),
+                        arriba,
+                        alto,
+                        &suave,
+                    );
                 }
                 Derecha::Contador(numero) => {
                     let flecha = px(FLECHA_SUBMENU);
@@ -619,7 +678,16 @@ impl Pintor {
                     let (ancho_i, alto_i) = (px(ANCHO_INTERRUPTOR), px(ALTO_INTERRUPTOR));
                     let x = derecha - ancho_i;
                     let y = arriba + ((alto - alto_i) / 2.0).round();
-                    pintar_interruptor(rt, x, y, ancho_i, alto_i, px(BOLITA_INTERRUPTOR), *progreso, colores)?;
+                    pintar_interruptor(
+                        rt,
+                        x,
+                        y,
+                        ancho_i,
+                        alto_i,
+                        px(BOLITA_INTERRUPTOR),
+                        *progreso,
+                        colores,
+                    )?;
                 }
             }
         }
@@ -647,8 +715,16 @@ impl Pintor {
         let alto_total = (y0 + alto + desplazamiento + hueco) as u32;
         let radio = RADIO_SUPERFICIE * s;
         let borde = grosor_borde(s);
+        let superficie = if self.acrilico.get() {
+            D2D1_COLOR_F {
+                a: colores.acrilico,
+                ..colores.superficie
+            }
+        } else {
+            colores.superficie
+        };
         let mut imagen = self.pintar(ancho_total, alto_total, |rt| unsafe {
-            let fondo = rt.CreateSolidColorBrush(&colores.superficie, None)?;
+            let fondo = rt.CreateSolidColorBrush(&superficie, None)?;
             let linea = rt.CreateSolidColorBrush(&colores.borde, None)?;
             let caja = redondeado(x0, y0, x0 + ancho, y0 + alto, radio);
             rt.FillRoundedRectangle(&caja, &fondo);
@@ -717,14 +793,36 @@ impl Pintor {
         grosor: f32,
         pincel: &ID2D1SolidColorBrush,
     ) -> Result<()> {
+        self.trazos_girados(rt, trazados, x, y, lado, grosor, pincel, 0.0)
+    }
+
+    /// Como [`Pintor::trazos`], girados `grados` alrededor del centro del cuadrado.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn trazos_girados(
+        &self,
+        rt: &ID2D1RenderTarget,
+        trazados: &[&str],
+        x: f32,
+        y: f32,
+        lado: f32,
+        grosor: f32,
+        pincel: &ID2D1SolidColorBrush,
+        grados: f32,
+    ) -> Result<()> {
         let trazo = self.trazo_redondeado()?;
         unsafe {
-            rt.SetTransform(&transformacion(x, y, lado / UNIDADES_ICONO));
+            let base = transformacion_actual(rt);
+            let giro = if grados == 0.0 {
+                Matrix3x2::identity()
+            } else {
+                Matrix3x2::rotation_around(grados, punto(x + lado / 2.0, y + lado / 2.0))
+            };
+            rt.SetTransform(&(transformacion(x, y, lado / UNIDADES_ICONO) * giro * base));
             for d in trazados {
                 let geometria = self.trazado_svg(d)?;
                 rt.DrawGeometry(&geometria, pincel, grosor, &trazo);
             }
-            rt.SetTransform(&Matrix3x2::identity());
+            rt.SetTransform(&base);
         }
         Ok(())
     }
@@ -842,6 +940,38 @@ impl Pintor {
             Ok(geometria)
         }
     }
+}
+
+/// Cómo se ve un menú en un momento de sus animaciones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AspectoMenu {
+    pub resalte: Option<ResalteMenu>,
+    /// Interruptores a medio cambiar: (opción, de 0 apagado a 1 encendido).
+    pub interruptores: Vec<(usize, f32)>,
+    /// Icono de una opción girando: (opción, grados).
+    pub giro: Option<(usize, f32)>,
+    /// Cuánto se ve pulsada la opción resaltada (0–1, E6).
+    pub pulsado: f32,
+}
+
+/// Dónde está el fondo de la opción resaltada.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResalteMenu {
+    /// Sobre la opción `i`.
+    Fila(usize),
+    /// Con su borde de arriba en la fila `arriba` de la imagen y a esa opacidad (0–1).
+    Posicion { arriba: f32, opacidad: f32 },
+}
+
+/// Radio de la superficie de las emergentes, en px a la `escala` dada.
+pub fn radio_superficie(escala: f32) -> f32 {
+    RADIO_SUPERFICIE * escala
+}
+
+/// Color (RGB 0–1) de la superficie de las emergentes en un tema, opaca.
+pub fn color_superficie(tema: Tema) -> [f32; 3] {
+    let c = paleta(tema).superficie;
+    [c.r, c.g, c.b]
 }
 
 /// Lo que va a la derecha de una opción del menú.
@@ -1014,16 +1144,26 @@ pub(super) fn calcular_sombra(
             y: caja.y + (y * s).round() as i32,
             ..caja
         };
-        mascara_difuminada(ancho as usize, alto as usize, desplazada, radio, difuminado * s / 2.0)
+        mascara_difuminada(
+            ancho as usize,
+            alto as usize,
+            desplazada,
+            radio,
+            difuminado * s / 2.0,
+        )
     };
     let cercana = capa(SOMBRA_CERCANA);
     let lejana = capa(SOMBRA_LEJANA);
+    // Bajo la superficie no hay sombra: así una superficie translúcida (acrílico) no se
+    // oscurece.
+    let forma = mascara_difuminada(ancho as usize, alto as usize, caja, radio, 0.0);
     cercana
         .iter()
         .zip(&lejana)
-        .map(|(c, l)| {
+        .zip(&forma)
+        .map(|((c, l), f)| {
             let (c, l) = (c * opacidades.0, l * opacidades.1);
-            c + l * (1.0 - c)
+            (c + l * (1.0 - c)) * (1.0 - f)
         })
         .collect()
 }
@@ -1046,7 +1186,11 @@ fn mascara_difuminada(ancho: usize, alto: usize, caja: Caja, radio: f32, sigma: 
             mascara[y * ancho + x] = (0.5 - distancia).clamp(0.0, 1.0);
         }
     }
-    // Gaussiana aproximada con tres pasadas de caja en cada eje.
+    // Gaussiana aproximada con tres pasadas de caja en cada eje (sin desviación, la forma
+    // tal cual).
+    if sigma <= 0.0 {
+        return mascara;
+    }
     for radio_caja in radios_de_caja(sigma) {
         desenfocar_filas(&mut mascara, ancho, alto, radio_caja);
         trasponer(&mut mascara, ancho, alto);

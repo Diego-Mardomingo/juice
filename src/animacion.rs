@@ -9,7 +9,7 @@
 //!   duerme cuando no queda nada (en reposo no gasta).
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -114,6 +114,19 @@ impl Animado {
         self.desde + (self.hasta - self.desde) * self.curva.aplicar(t)
     }
 
+    /// Lo que se ha avanzado del camino actual (0–1, ya con la curva): 1 si está quieto.
+    pub fn progreso(&self, ahora: Instant) -> f32 {
+        if self.hasta == self.desde {
+            return 1.0;
+        }
+        ((self.valor(ahora) - self.desde) / (self.hasta - self.desde)).clamp(0.0, 1.0)
+    }
+
+    /// De dónde salió el camino actual.
+    pub fn origen(&self) -> f32 {
+        self.desde
+    }
+
     /// Adónde va (o dónde está, si está quieto).
     pub fn destino(&self) -> f32 {
         self.hasta
@@ -169,10 +182,10 @@ pub fn duracion(ms: u64) -> Duration {
 /// Lee de Windows si los "Efectos de animación" están encendidos
 /// (`SPI_GETCLIENTAREAANIMATION`). Si no se puede leer, cuenta como encendidos.
 pub fn leer_efectos_de_windows() -> bool {
-    use windows::core::BOOL;
     use windows::Win32::UI::WindowsAndMessaging::{
         SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
     };
+    use windows::core::BOOL;
     let mut activos = BOOL(1);
     let leido = unsafe {
         SystemParametersInfoW(
@@ -183,6 +196,25 @@ pub fn leer_efectos_de_windows() -> bool {
         )
     };
     leido.is_err() || activos.as_bool()
+}
+
+static RELOJ: OnceLock<Reloj> = OnceLock::new();
+
+/// Deja `reloj` como el reloj de la aplicación (solo cuenta la primera vez).
+pub fn instalar_reloj(reloj: Reloj) {
+    let _ = RELOJ.set(reloj);
+}
+
+/// El reloj de la aplicación, si se instaló.
+pub fn reloj() -> Option<&'static Reloj> {
+    RELOJ.get()
+}
+
+/// Algo ha empezado a animarse: pide fotogramas hasta que todo esté quieto.
+pub fn pedir_fotogramas() {
+    if let Some(reloj) = RELOJ.get() {
+        reloj.arrancar();
+    }
 }
 
 /// Reloj de fotogramas: mientras está en marcha llama a `tic` una vez por refresco de
@@ -221,7 +253,11 @@ impl Reloj {
 
     /// Pide fotogramas hasta que se llame a [`Reloj::parar`].
     pub fn arrancar(&self) {
-        let mut e = self.compartido.estado.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = self
+            .compartido
+            .estado
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if !e.en_marcha {
             e.en_marcha = true;
             self.compartido.despertar.notify_one();
@@ -239,7 +275,11 @@ impl Reloj {
 
     /// El último fotograma ya se atendió: se puede avisar del siguiente.
     pub fn atendido(&self) {
-        let mut e = self.compartido.estado.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = self
+            .compartido
+            .estado
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         e.pendiente = false;
         self.compartido.despertar.notify_one();
     }
@@ -247,7 +287,11 @@ impl Reloj {
 
 impl Drop for Reloj {
     fn drop(&mut self) {
-        let mut e = self.compartido.estado.lock().unwrap_or_else(|e| e.into_inner());
+        let mut e = self
+            .compartido
+            .estado
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         e.terminar = true;
         self.compartido.despertar.notify_one();
     }
@@ -258,7 +302,10 @@ fn bucle_reloj(compartido: &Compartido, tic: &dyn Fn()) {
         {
             let mut e = compartido.estado.lock().unwrap_or_else(|e| e.into_inner());
             while !e.terminar && (!e.en_marcha || e.pendiente) {
-                e = compartido.despertar.wait(e).unwrap_or_else(|e| e.into_inner());
+                e = compartido
+                    .despertar
+                    .wait(e)
+                    .unwrap_or_else(|e| e.into_inner());
             }
             if e.terminar {
                 return;

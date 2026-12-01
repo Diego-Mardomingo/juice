@@ -46,7 +46,10 @@ mod audio;
 mod emergentes;
 use audio::HUECO_SEPARACION_SELECTOR;
 pub use audio::{AspectoDesplegable, DesplegableDibujado, Objetivo, Resalte};
-pub use emergentes::{Caja, Emergente, Ficha, MenuDibujado};
+pub use emergentes::{
+    AspectoMenu, Caja, Emergente, Ficha, MenuDibujado, ResalteMenu, color_superficie,
+    radio_superficie,
+};
 
 /// Barra vertical entre el Selector y los Indicadores: alto y opacidad (`currentColor`).
 const ALTO_SEPARACION_SELECTOR: f32 = 18.0;
@@ -187,6 +190,9 @@ pub struct Pintor {
     /// Últimas sombras calculadas: desenfocarlas cuesta, y al animar una emergente se
     /// redibuja muchas veces con la misma forma.
     sombras: std::rc::Rc<std::cell::RefCell<CacheSombras>>,
+    /// Las emergentes llevan fondo acrílico: su superficie se pinta translúcida y quien
+    /// las enseña pone debajo el escritorio desenfocado (ver `acrilico`).
+    acrilico: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
 /// Lo que decide una sombra: tamaño de la imagen, caja, radio, escala y opacidades.
@@ -232,6 +238,7 @@ impl Pintor {
                 wic,
                 fuente,
                 sombras: Default::default(),
+                acrilico: Default::default(),
             })
         }
     }
@@ -307,24 +314,29 @@ impl Pintor {
         alto: u32,
         resaltada: Option<usize>,
     ) -> Result<Dibujado> {
-        if !modelo.muestra_jarra() {
-            return self.dibujar_fila(
-                modelo.selector.as_ref(),
-                modelo.lista_indicadores(),
-                tema,
-                escala,
-                alto,
-                resaltada,
-            );
+        let aspecto = AspectoWidget::en_reposo(modelo, resaltada);
+        self.dibujar_widget_con(modelo, &aspecto, tema, escala, alto)
+    }
+
+    /// Como [`Pintor::dibujar_widget`], con el `aspecto` de un momento de sus animaciones.
+    pub fn dibujar_widget_con(
+        &self,
+        modelo: &ModeloWidget,
+        aspecto: &AspectoWidget,
+        tema: Tema,
+        escala: f32,
+        alto: u32,
+    ) -> Result<Dibujado> {
+        if !modelo.muestra_jarra() || !aspecto.fantasmas.is_empty() {
+            return self.dibujar_fila(modelo, aspecto, tema, escala, alto);
         }
         let ancho = ((2.0 * MARGEN + LADO_JARRA) * escala).ceil() as u32;
         let lado_px = LADO_JARRA * escala;
         let x = (MARGEN * escala).round();
         let y = ((alto as f32 - lado_px) / 2.0).round();
+        let zona = aspecto.zonas.first().copied().unwrap_or_default();
         let imagen = self.pintar(ancho, alto, |rt| {
-            if resaltada == Some(0) {
-                resalte(rt, x, x + lado_px, alto, escala, tema)?;
-            }
+            resalte(rt, x, x + lado_px, alto, escala, tema, zona)?;
             self.jarra(rt, x, y, lado_px, tema)
         })?;
         Ok(Dibujado {
@@ -335,28 +347,61 @@ impl Pintor {
     }
 
     /// Fila de izquierda a derecha, centrada en vertical: el Selector, la separación y los
-    /// Indicadores. Las posiciones se redondean a píxeles enteros para que el dibujo sea
-    /// nítido.
+    /// Indicadores (con los que se están yendo en su sitio). Las posiciones se redondean a
+    /// píxeles enteros para que el dibujo sea nítido.
     fn dibujar_fila(
         &self,
-        selector: Option<&ModeloSelector>,
-        indicadores: &[Indicador],
+        modelo: &ModeloWidget,
+        aspecto: &AspectoWidget,
         tema: Tema,
         escala: f32,
         alto: u32,
-        resaltada: Option<usize>,
     ) -> Result<Dibujado> {
+        let selector = modelo.selector.as_ref();
         let centro = alto as f32 / 2.0;
         let unidad_pila = ANCHO_PILA / UNIDADES_PILA.0 * escala;
         let alto_pila = UNIDADES_PILA.1 * unidad_pila;
 
-        struct Colocado<'a> {
+        // Los Indicadores de la lista y, en su sitio, los que se están yendo.
+        struct Elemento<'a> {
             indicador: &'a Indicador,
+            aspecto: AspectoIndicador,
+            /// Su zona (los que se van no tienen).
+            zona: Option<usize>,
+        }
+        let lista = modelo.lista_indicadores();
+        let primera = usize::from(selector.is_some());
+        let mut elementos = Vec::with_capacity(lista.len() + aspecto.fantasmas.len());
+        for i in 0..=lista.len() {
+            for f in aspecto.fantasmas.iter().filter(|f| f.antes_de == i) {
+                elementos.push(Elemento {
+                    indicador: &f.indicador,
+                    aspecto: f.aspecto,
+                    zona: None,
+                });
+            }
+            if let Some(indicador) = lista.get(i) {
+                elementos.push(Elemento {
+                    indicador,
+                    aspecto: aspecto
+                        .indicadores
+                        .get(i)
+                        .copied()
+                        .unwrap_or_else(|| AspectoIndicador::de(indicador)),
+                    zona: Some(primera + i),
+                });
+            }
+        }
+
+        struct Colocado<'a> {
+            elemento: Elemento<'a>,
             icono_x: f32,
             pila_x: f32,
             texto: Texto,
             /// Origen del texto: su tinta empieza en `texto_x` y queda centrada en vertical.
             texto_origen: Vector2,
+            /// Última columna con dibujo cuando se ve entero.
+            fin: f32,
         }
 
         let lado_icono = LADO_ICONO * escala;
@@ -366,7 +411,9 @@ impl Pintor {
         let mut fin = x;
         // Bordes entre zonas: en mitad de la separación entre dos Indicadores, o en la
         // barra vertical entre el Selector y los Indicadores.
-        let mut bordes = Vec::with_capacity(indicadores.len());
+        let mut bordes = Vec::with_capacity(lista.len());
+        let aspecto_selector =
+            selector.map(|s| aspecto.selector.unwrap_or_else(|| AspectoSelector::de(s)));
         let selector = match selector {
             Some(modelo) => {
                 let colocado = self.colocar_selector(modelo, x, centro, escala)?;
@@ -375,7 +422,7 @@ impl Pintor {
             }
             None => None,
         };
-        let separacion = match (&selector, indicadores.is_empty()) {
+        let separacion = match (&selector, elementos.is_empty()) {
             (Some(_), false) => {
                 let hueco = (HUECO_SEPARACION_SELECTOR * escala).round();
                 let grosor = escala.round().max(1.0);
@@ -386,27 +433,36 @@ impl Pintor {
             }
             _ => None,
         };
-        let mut colocados = Vec::with_capacity(indicadores.len());
-        for (i, indicador) in indicadores.iter().enumerate() {
-            if i > 0 {
-                bordes.push(((fin + x) / 2.0).round() as u32);
+        let mut colocados = Vec::with_capacity(elementos.len());
+        let mut reales = 0;
+        for elemento in elementos {
+            if elemento.zona.is_some() {
+                if reales > 0 {
+                    bordes.push(((fin + x) / 2.0).round() as u32);
+                }
+                reales += 1;
             }
+            let a = elemento.aspecto.aparicion.clamp(0.0, 1.0);
             let icono_x = x;
             let pila_x = (x + (LADO_ICONO + SEPARACION_INTERNA) * escala).round();
             let texto_x = (pila_x + (ANCHO_PILA + SEPARACION_INTERNA) * escala).round();
-            let texto = self.texto_nivel(indicador.nivel, escala)?;
+            let nivel = elemento.aspecto.nivel.round().clamp(0.0, 100.0) as u8;
+            let texto = self.texto_nivel(nivel, escala)?;
             let texto_origen = punto(
                 texto_x - texto.tinta_izquierda,
                 (centro - texto.tinta_alto / 2.0 - texto.tinta_arriba).round(),
             );
-            fin = texto_x + texto.tinta_ancho;
-            x = (fin + SEPARACION_ENTRE_INDICADORES * escala).round();
+            let fin_entero = texto_x + texto.tinta_ancho;
+            // Uno que aparece o se va ocupa solo parte de su sitio.
+            fin = icono_x + (fin_entero - icono_x) * a;
+            x = (fin + SEPARACION_ENTRE_INDICADORES * escala * a).round();
             colocados.push(Colocado {
-                indicador,
+                elemento,
                 icono_x,
                 pila_x,
                 texto,
                 texto_origen,
+                fin: fin_entero,
             });
         }
         let ancho = (fin + MARGEN * escala).ceil() as u32;
@@ -415,25 +471,19 @@ impl Pintor {
             .zip(bordes.iter().copied().chain(std::iter::once(ancho)))
             .map(|(desde, hasta)| desde..hasta)
             .collect();
+        let zona = |i: usize| aspecto.zonas.get(i).copied().unwrap_or_default();
 
         let imagen = self.pintar(ancho, alto, |rt| unsafe {
             let pila_y = (centro - alto_pila / 2.0).round();
             let color_texto = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
             let trazo = self.trazo_redondeado()?;
-            // Las zonas de los Indicadores van detrás de la del Selector.
-            let primera = usize::from(selector.is_some());
-            match (resaltada, &selector) {
-                (Some(0), Some(s)) => resalte(rt, s.inicio, s.fin, alto, escala, tema)?,
-                (Some(i), _) if i >= primera => {
-                    if let Some(c) = colocados.get(i - primera) {
-                        let fin = c.texto_origen.X + c.texto.tinta_izquierda + c.texto.tinta_ancho;
-                        resalte(rt, c.icono_x, fin, alto, escala, tema)?;
-                    }
-                }
-                _ => {}
-            }
-            if let Some(s) = &selector {
-                self.pintar_selector(rt, s, escala, tema)?;
+            if let (Some(s), Some(a)) = (&selector, aspecto_selector) {
+                let z = zona(0);
+                resalte(rt, s.inicio, s.fin, alto, escala, tema, z)?;
+                let base = transformacion_actual(rt);
+                rt.SetTransform(&(hundir(z.pulsado, (s.inicio + s.fin) / 2.0, centro) * base));
+                self.pintar_selector(rt, s, &a, escala, tema)?;
+                rt.SetTransform(&base);
             }
             if let Some(sx) = separacion {
                 let mut color = tema.color_texto();
@@ -452,39 +502,48 @@ impl Pintor {
                 );
             }
             for c in &colocados {
-                // Un Fijado desconectado se pinta entero al 40 % (en una capa, para que
-                // lo que se solapa no se oscurezca).
-                let capa = if c.indicador.atenuado {
+                let e = &c.elemento;
+                let a = e.aspecto;
+                let z = e.zona.map(zona).unwrap_or_default();
+                resalte(rt, c.icono_x, c.fin, alto, escala, tema, z)?;
+                // Atenuado (y lo que aparece o se va) en una capa, para que lo que se
+                // solapa no se oscurezca.
+                let aparicion = a.aparicion.clamp(0.0, 1.0);
+                let opacidad =
+                    aparicion * (1.0 - (1.0 - OPACIDAD_ATENUADO) * a.atenuado.clamp(0.0, 1.0));
+                let capa = if opacidad < 0.999 {
                     let capa = rt.CreateLayer(None)?;
-                    rt.PushLayer(&parametros_capa(OPACIDAD_ATENUADO), &capa);
+                    rt.PushLayer(&parametros_capa(opacidad), &capa);
                     Some(capa)
                 } else {
                     None
                 };
-                let tipo = c.indicador.tipo;
+                let base = transformacion_actual(rt);
+                let subida = DESPLAZAMIENTO_APARICION * escala * (1.0 - aparicion);
+                let medio = (c.icono_x + c.fin) / 2.0;
+                rt.SetTransform(
+                    &(hundir(z.pulsado, medio, centro)
+                        * Matrix3x2::translation(0.0, subida)
+                        * base),
+                );
                 self.icono(
                     rt,
                     c.icono_x,
                     icono_y,
                     lado_icono,
-                    tipo,
+                    e.indicador.tipo,
                     &color_texto,
                     &trazo,
                 )?;
-                let Indicador {
-                    nivel,
-                    tramo,
-                    atenuado,
-                    ..
-                } = *c.indicador;
-                let relleno = color_relleno(tramo, atenuado);
-                self.pila(rt, c.pila_x, pila_y, unidad_pila, nivel, relleno, tema)?;
+                let relleno = color_animado(e.indicador.tramo, &a);
+                self.pila(rt, c.pila_x, pila_y, unidad_pila, a.nivel, relleno, tema)?;
                 rt.DrawTextLayout(
                     c.texto_origen,
                     &c.texto.layout,
                     &color_texto,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
                 );
+                rt.SetTransform(&base);
                 if capa.is_some() {
                     rt.PopLayer();
                 }
@@ -525,7 +584,8 @@ impl Pintor {
         trazo: &ID2D1StrokeStyle,
     ) -> Result<()> {
         unsafe {
-            rt.SetTransform(&transformacion(x, y, lado / UNIDADES_ICONO));
+            let base = transformacion_actual(rt);
+            rt.SetTransform(&(transformacion(x, y, lado / UNIDADES_ICONO) * base));
             let caja = |izquierda, arriba, derecha, abajo, radio| {
                 rt.DrawRoundedRectangle(
                     &redondeado(izquierda, arriba, derecha, abajo, radio),
@@ -616,7 +676,7 @@ impl Pintor {
                 }
             }
 
-            rt.SetTransform(&Matrix3x2::identity());
+            rt.SetTransform(&base);
             Ok(())
         }
     }
@@ -631,12 +691,13 @@ impl Pintor {
         x: f32,
         y: f32,
         unidad: f32,
-        nivel: u8,
+        nivel: f32,
         relleno: D2D1_COLOR_F,
         tema: Tema,
     ) -> Result<()> {
         unsafe {
-            rt.SetTransform(&transformacion(x, y, unidad));
+            let base = transformacion_actual(rt);
+            rt.SetTransform(&(transformacion(x, y, unidad) * base));
             let mut color = tema.color_texto();
             color.a = OPACIDAD_CONTORNO_PILA;
             let contorno = rt.CreateSolidColorBrush(&color, None)?;
@@ -670,7 +731,7 @@ impl Pintor {
 
             // Relleno: rect desde (2.4, 2.4) de alto 10.2 y ancho max(1.5, 21.8·Nivel/100),
             // recortado por el hueco interior redondeado (rx 0.9).
-            let ancho = (21.8 * nivel as f32 / 100.0).max(1.5);
+            let ancho = (21.8 * nivel.clamp(0.0, 100.0) / 100.0).max(1.5);
             let hueco = self
                 .d2d
                 .CreateRoundedRectangleGeometry(&redondeado(2.4, 2.4, 24.2, 12.6, 0.9))?;
@@ -692,9 +753,14 @@ impl Pintor {
             sink.Close()?;
             rt.FillGeometry(&forma, &relleno, None);
 
-            rt.SetTransform(&Matrix3x2::identity());
+            rt.SetTransform(&base);
             Ok(())
         }
+    }
+
+    /// Pinta la superficie de las emergentes translúcida (para el fondo acrílico) o no.
+    pub fn fijar_acrilico(&self, activo: bool) {
+        self.acrilico.set(activo);
     }
 
     /// Sombra de una superficie (ver `emergentes::calcular_sombra`), de la caché si ya se
@@ -789,7 +855,8 @@ impl Pintor {
     /// con la esquina en (x, y). Contorno del color del tema, trazo 1,8, zumo `#EF9F27`.
     fn jarra(&self, rt: &ID2D1RenderTarget, x: f32, y: f32, lado: f32, tema: Tema) -> Result<()> {
         unsafe {
-            rt.SetTransform(&transformacion(x, y, lado / 32.0));
+            let base = transformacion_actual(rt);
+            rt.SetTransform(&(transformacion(x, y, lado / 32.0) * base));
 
             let zumo = rt.CreateSolidColorBrush(&rgb(ZUMO), None)?;
             let contorno = rt.CreateSolidColorBrush(&tema.color_texto(), None)?;
@@ -822,7 +889,7 @@ impl Pintor {
             sink.Close()?;
             rt.DrawGeometry(&asa, &contorno, TRAZO_JARRA, &trazo);
 
-            rt.SetTransform(&Matrix3x2::identity());
+            rt.SetTransform(&base);
             Ok(())
         }
     }
@@ -849,8 +916,9 @@ const ALTO_RESALTE: f32 = 40.0;
 const HOLGURA_RESALTE: f32 = 5.0;
 const RADIO_RESALTE: f32 = 6.0;
 
-/// Fondo suave del Indicador bajo el ratón (blanco al 8 % / negro al 6 %), de la columna
-/// `desde` a `hasta` (px) más una holgura a cada lado, centrado en vertical.
+/// Fondo suave de una zona del Widget (blanco al 8 % / negro al 6 %; pulsada, al 13 % /
+/// 10 %), de la columna `desde` a `hasta` (px) más una holgura a cada lado, centrado en
+/// vertical, a la opacidad de `zona.fondo`.
 fn resalte(
     rt: &ID2D1RenderTarget,
     desde: f32,
@@ -858,14 +926,21 @@ fn resalte(
     alto: u32,
     escala: f32,
     tema: Tema,
+    zona: AspectoZona,
 ) -> Result<()> {
+    let opacidad = zona.fondo.clamp(0.0, 1.0);
+    if opacidad <= 0.0 {
+        return Ok(());
+    }
     let holgura = (HOLGURA_RESALTE * escala).round();
     let alto_resalte = (ALTO_RESALTE * escala).round().min(alto as f32);
     let arriba = ((alto as f32 - alto_resalte) / 2.0).round();
-    let color = match tema {
-        Tema::Oscuro => rgba(0xFFFFFF, 0.08),
-        Tema::Claro => rgba(0x000000, 0.06),
+    let (normal, pulsado) = match tema {
+        Tema::Oscuro => (rgba(0xFFFFFF, 0.08), rgba(0xFFFFFF, 0.13)),
+        Tema::Claro => (rgba(0x000000, 0.06), rgba(0x000000, 0.10)),
     };
+    let mut color = emergentes::mezclar(normal, pulsado, zona.pulsado);
+    color.a *= opacidad;
     unsafe {
         let pincel = rt.CreateSolidColorBrush(&color, None)?;
         let radio = RADIO_RESALTE * escala;
@@ -883,7 +958,138 @@ fn resalte(
     Ok(())
 }
 
+/// Lo que se hunde una zona pulsada (M7): al 97 %, alrededor de su centro.
+fn hundir(pulsado: f32, cx: f32, cy: f32) -> Matrix3x2 {
+    let k = 1.0 - 0.03 * pulsado.clamp(0.0, 1.0);
+    if k >= 1.0 {
+        return Matrix3x2::identity();
+    }
+    Matrix3x2::scale_around(k, k, punto(cx, cy))
+}
+
+/// Relleno de la Pila en un momento de sus animaciones: el color del Tramo (fundiéndose
+/// desde el anterior si acaba de cambiar) y, si se está atenuando, hacia el gris.
+fn color_animado(tramo: Tramo, a: &AspectoIndicador) -> D2D1_COLOR_F {
+    let color = match a.color_desde {
+        Some((desde, progreso)) => {
+            emergentes::mezclar(color_tramo(desde), color_tramo(tramo), progreso)
+        }
+        None => color_tramo(tramo),
+    };
+    emergentes::mezclar(color, rgb(GRIS_PILA), a.atenuado)
+}
+
+/// Lo que sube un Indicador al aparecer (y baja al irse), en DIP.
+const DESPLAZAMIENTO_APARICION: f32 = 4.0;
+
+/// Cómo se ve el Widget en un momento de sus animaciones.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AspectoWidget {
+    /// Por zona, en el orden de [`ModeloWidget::zona`].
+    pub zonas: Vec<AspectoZona>,
+    /// Por Indicador de la lista, en orden.
+    pub indicadores: Vec<AspectoIndicador>,
+    /// Indicadores que ya no están en la lista y se están yendo (M10).
+    pub fantasmas: Vec<IndicadorQueSeVa>,
+    pub selector: Option<AspectoSelector>,
+}
+
+impl AspectoWidget {
+    /// Quieto, con la zona `resaltada` bajo el ratón.
+    pub fn en_reposo(modelo: &ModeloWidget, resaltada: Option<usize>) -> Self {
+        let zonas = (0..=modelo.lista_indicadores().len())
+            .map(|i| AspectoZona {
+                fondo: if resaltada == Some(i) { 1.0 } else { 0.0 },
+                pulsado: 0.0,
+            })
+            .collect();
+        Self {
+            zonas,
+            indicadores: modelo
+                .lista_indicadores()
+                .iter()
+                .map(AspectoIndicador::de)
+                .collect(),
+            fantasmas: Vec::new(),
+            selector: modelo.selector.as_ref().map(AspectoSelector::de),
+        }
+    }
+}
+
+/// Fondo de una zona: cuánto se ve (0–1) y cuánto está pulsada (0–1).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AspectoZona {
+    pub fondo: f32,
+    pub pulsado: f32,
+}
+
+/// Un Indicador en un momento de sus animaciones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AspectoIndicador {
+    /// Nivel que se enseña (cuenta hacia el de verdad, M8).
+    pub nivel: f32,
+    /// Tramo del que viene el color y cuánto se ha fundido ya hacia el actual.
+    pub color_desde: Option<(Tramo, f32)>,
+    /// 0 normal, 1 atenuado (M9).
+    pub atenuado: f32,
+    /// 0 sin sitio ni opacidad, 1 entero (M10).
+    pub aparicion: f32,
+}
+
+impl AspectoIndicador {
+    /// Quieto, tal como dice el modelo.
+    pub fn de(indicador: &Indicador) -> Self {
+        Self {
+            nivel: f32::from(indicador.nivel),
+            color_desde: None,
+            atenuado: if indicador.atenuado { 1.0 } else { 0.0 },
+            aparicion: 1.0,
+        }
+    }
+}
+
+/// Un Indicador que se está yendo: se pinta antes del Indicador `antes_de` de la lista.
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndicadorQueSeVa {
+    pub antes_de: usize,
+    pub indicador: Indicador,
+    pub aspecto: AspectoIndicador,
+}
+
+/// El Selector en un momento de sus animaciones.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AspectoSelector {
+    /// Parte llena de la línea de Volumen (M11, M12).
+    pub fraccion: f32,
+    /// 0 normal, 1 silenciado: icono y nombre atenuados (M12).
+    pub silencio: f32,
+    /// Entrada del nombre tras cambiar de Salida: 0 recién cambiado, 1 en su sitio (M13).
+    pub nombre: f32,
+    /// Tamaño del icono (rebote al silenciar, M12): 1 normal.
+    pub rebote: f32,
+}
+
+impl AspectoSelector {
+    /// Quieto, tal como dice el modelo.
+    pub fn de(selector: &ModeloSelector) -> Self {
+        Self {
+            fraccion: selector.fraccion(),
+            silencio: if selector.silenciado { 1.0 } else { 0.0 },
+            nombre: 1.0,
+            rebote: 1.0,
+        }
+    }
+}
+
 /// Escala uniforme `unidad` y traslado a (x, y).
+/// La transformación que tiene ahora el lienzo: los dibujos se colocan encima de ella
+/// (así se puede encoger o girar algo ya colocado).
+fn transformacion_actual(rt: &ID2D1RenderTarget) -> Matrix3x2 {
+    let mut m = Matrix3x2::identity();
+    unsafe { rt.GetTransform(&mut m) };
+    m
+}
+
 fn transformacion(x: f32, y: f32, unidad: f32) -> Matrix3x2 {
     Matrix3x2 {
         M11: unidad,

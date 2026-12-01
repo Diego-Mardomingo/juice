@@ -10,7 +10,12 @@ fn cerca(a: f32, b: f32) -> bool {
 
 #[test]
 fn las_curvas_empiezan_en_cero_y_acaban_en_uno() {
-    for curva in [Curva::Lineal, Curva::SalidaSuave, Curva::EntradaSuave, Curva::SuaveAmbos] {
+    for curva in [
+        Curva::Lineal,
+        Curva::SalidaSuave,
+        Curva::EntradaSuave,
+        Curva::SuaveAmbos,
+    ] {
         assert!(cerca(curva.aplicar(0.0), 0.0), "{curva:?}");
         assert!(cerca(curva.aplicar(1.0), 1.0), "{curva:?}");
         assert!(cerca(curva.aplicar(-1.0), 0.0), "{curva:?}");

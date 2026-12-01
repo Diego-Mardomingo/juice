@@ -16,10 +16,12 @@
 use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use juice::animacion;
 use juice::audio::{AVISO_VOLUMEN, Audio, WM_JUICE_AUDIO};
 use juice::barra::{
-    Barra, WM_JUICE_CENTRAL, WM_JUICE_CLIC_IZQUIERDO, WM_JUICE_MENU, WM_JUICE_RATON,
-    WM_JUICE_RUEDA, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia, vigilancia_atendida,
+    Barra, WM_JUICE_CENTRAL, WM_JUICE_CLIC_IZQUIERDO, WM_JUICE_MENU, WM_JUICE_PULSAR,
+    WM_JUICE_RATON, WM_JUICE_RUEDA, WM_JUICE_VIGILAR, medir_entorno, pedir_vigilancia,
+    vigilancia_atendida,
 };
 use juice::dibujo::{Ficha, Pintor};
 use juice::emergente::{
@@ -30,6 +32,7 @@ use juice::inicio::{Inicio, al_arrancar};
 use juice::instalacion::{self, Instalacion};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
 use juice::menu::{self, menu_de_indicador, menu_general};
+use juice::movimiento::{MovimientoWidget, Raton};
 use juice::nucleo::{
     Lectura, ModeloIndicadores, ModeloWidget, Zona, aplicar, componer, recordar_lecturas,
 };
@@ -93,6 +96,12 @@ struct Juice {
     ficha: Option<VentanaFicha>,
     /// Zona del Widget bajo el ratón.
     zona_raton: Cell<Option<usize>>,
+    /// Zona con un botón del ratón pulsado (se hunde, E6 y M7).
+    zona_pulsada: Cell<Option<usize>>,
+    /// Lo que se está animando en el Widget.
+    movimiento: RefCell<MovimientoWidget>,
+    /// En el fotograma anterior algo se movía: falta pintar el valor final.
+    widget_pendiente: Cell<bool>,
     /// Zona cuya ficha está a la vista.
     ficha_en: Cell<Option<usize>>,
     /// Zona sobre la que está abierto el menú.
@@ -133,6 +142,8 @@ fn main() -> Result<()> {
     TASKBAR_CREATED.set(unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) });
     let control = crear_ventana_control()?;
     let pintor = Pintor::nuevo()?;
+    // Fondo acrílico en las emergentes (E10).
+    emergente::activar_acrilico(&pintor, true);
     let lector = Lector::arrancar(control);
     let ficha = VentanaFicha::crear(control)
         .inspect_err(|e| registrar(format!("ficha: no se pudo crear su ventana: {e}")))
@@ -159,6 +170,9 @@ fn main() -> Result<()> {
             instantanea_audio,
             ficha,
             zona_raton: Cell::new(None),
+            zona_pulsada: Cell::new(None),
+            movimiento: RefCell::new(MovimientoWidget::nuevo()),
+            widget_pendiente: Cell::new(false),
             ficha_en: Cell::new(None),
             menu_en: Cell::new(None),
             ultimo_menu_en: Cell::new(None),
@@ -166,6 +180,24 @@ fn main() -> Result<()> {
             guardado: Cell::new(None),
         })
     });
+    // Reloj de las animaciones: avisa en cada refresco de pantalla mientras algo se mueve.
+    animacion::fijar_efectos(animacion::leer_efectos_de_windows());
+    let destino = control.0 as isize;
+    match animacion::Reloj::nuevo(move || unsafe {
+        let _ = PostMessageW(
+            Some(HWND(destino as *mut _)),
+            WM_JUICE_FOTOGRAMA,
+            WPARAM(0),
+            LPARAM(0),
+        );
+    }) {
+        Ok(reloj) => animacion::instalar_reloj(reloj),
+        Err(e) => {
+            // Sin reloj no hay fotogramas: todo salta al estado final.
+            animacion::fijar_efectos(false);
+            registrar(format!("animaciones: no se pudo crear el reloj: {e}"));
+        }
+    }
     // La primera vigilancia crea el Widget. Si la barra no está (Explorer arrancando),
     // juice sigue vivo sin Widget hasta que aparezca.
     vigilar();
@@ -371,6 +403,17 @@ fn registrar_fallo(fallo: String) {
 /// Solo toma prestado `JUICE` para leer: presentar en la barra envía mensajes de ventana
 /// que podrían volver a entrar en el procedimiento de control.
 fn redibujar() {
+    pintar_widget();
+    // Si la ficha está a la vista, se actualiza con el modelo nuevo (el Nivel ha podido
+    // cambiar mientras se ve).
+    if let Some(zona) = JUICE.with_borrow(|j| j.as_ref().and_then(|j| j.ficha_en.get())) {
+        mostrar_ficha(zona);
+    }
+}
+
+/// Compone el modelo del Widget y lo pinta en la barra como se ve ahora (con lo que
+/// se esté animando a medio camino).
+fn pintar_widget() {
     let mut fallo = None;
     JUICE.with_borrow(|j| {
         let Some(
@@ -393,17 +436,32 @@ fn redibujar() {
             indicadores: componer(lecturas, &preferencias, ahora_unix()),
         };
         drop(preferencias);
-        let resaltada = juice.menu_en.get().or(juice.zona_raton.get());
+        let ahora = std::time::Instant::now();
+        let raton = Raton {
+            encima: juice.zona_raton.get(),
+            abierta: juice.menu_en.get(),
+            pulsada: juice.zona_pulsada.get(),
+        };
+        let mut movimiento = juice.movimiento.borrow_mut();
+        movimiento.seguir(&modelo, raton, ahora);
+        movimiento.limpiar(ahora);
+        let aspecto = movimiento.aspecto(&modelo, ahora);
+        let animando = movimiento.en_marcha(ahora);
+        drop(movimiento);
+        if animando {
+            juice.widget_pendiente.set(true);
+            animacion::pedir_fotogramas();
+        }
         let resultado = medir_entorno()
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
             .and_then(|entorno| {
                 let imagen = pintor
-                    .dibujar_widget(
+                    .dibujar_widget_con(
                         &modelo,
+                        &aspecto,
                         entorno.tema,
                         entorno.escala(),
                         entorno.alto_barra,
-                        resaltada,
                     )
                     .and_then(|dibujado| {
                         barra.presentar(&dibujado, &entorno)?;
@@ -419,7 +477,8 @@ fn redibujar() {
                 let cambio_entorno = entorno_pintado.replace(Some(entorno)) != Some(entorno);
                 let tamano = (imagen.ancho, imagen.alto);
                 let cambio_tamano = tamano_pintado.replace(Some(tamano)) != Some(tamano);
-                if cambio_entorno || cambio_tamano {
+                // Mientras se anima el ancho cambia en cada fotograma: se apunta al final.
+                if cambio_entorno || (cambio_tamano && !animando) {
                     registrar(format!(
                         "barra: Widget {}×{} px a la izquierda de x={}, escala {} %, tema {:?}",
                         imagen.ancho,
@@ -489,7 +548,8 @@ fn mostrar_ficha(zona: usize) {
     });
 }
 
-fn ocultar_ficha(control: HWND) {
+/// Esconde la ficha desvaneciéndola; con `ya`, de golpe (se abre un menú encima).
+fn ocultar_ficha(control: HWND, ya: bool) {
     unsafe {
         let _ = KillTimer(Some(control), TEMPORIZADOR_FICHA);
     }
@@ -497,7 +557,11 @@ fn ocultar_ficha(control: HWND) {
         if let Some(juice) = j {
             juice.ficha_en.set(None);
             if let Some(ficha) = &juice.ficha {
-                ficha.ocultar();
+                if ya {
+                    ficha.ocultar_ya();
+                } else {
+                    ficha.ocultar();
+                }
             }
         }
     });
@@ -517,7 +581,7 @@ fn al_mover_el_raton(control: HWND, zona: Option<usize>) {
     };
     redibujar();
     match zona {
-        None => ocultar_ficha(control),
+        None => ocultar_ficha(control, false),
         // Con el menú abierto no hay ficha.
         Some(_) if menu_abierto => {}
         // Si ya se ve una ficha, se pasa a la nueva zona sin esperar, como los tooltips.
@@ -550,7 +614,7 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>, izquierdo: 
         emergente::cerrar_desplegable(true);
         return;
     }
-    ocultar_ficha(control);
+    ocultar_ficha(control, true);
     let preparado = JUICE.with_borrow(|j| {
         let juice = j.as_ref()?;
         let ancla = ancla_de(juice, zona)?;
@@ -676,6 +740,48 @@ fn al_cambiar_el_audio(clase: usize) {
         redibujar();
         emergente::actualizar_desplegable(modelo);
     }
+}
+
+/// Apunta qué zona del Widget está pulsada (o ninguna) y repinta si cambia.
+fn fijar_pulsada(zona: Option<usize>) {
+    let cambia = JUICE.with_borrow(|j| {
+        j.as_ref()
+            .is_some_and(|juice| juice.zona_pulsada.replace(zona) != zona)
+    });
+    if cambia {
+        pintar_widget();
+    }
+}
+
+/// Mensaje del reloj de animaciones: toca avanzar un fotograma.
+const WM_JUICE_FOTOGRAMA: u32 = windows::Win32::UI::WindowsAndMessaging::WM_APP + 11;
+
+/// Avanza un fotograma de todo lo que se anima; si ya nada se mueve, para el reloj.
+fn fotograma() {
+    let ahora = std::time::Instant::now();
+    let emergentes = emergente::fotograma(ahora);
+    let widget = fotograma_widget(ahora);
+    if let Some(reloj) = animacion::reloj() {
+        if !(emergentes || widget) {
+            reloj.parar();
+        }
+        reloj.atendido();
+    }
+}
+
+/// Avanza las animaciones del Widget. `true` si alguna sigue.
+fn fotograma_widget(ahora: std::time::Instant) -> bool {
+    let (animando, pendiente) = JUICE.with_borrow(|j| match j {
+        Some(juice) => (
+            juice.movimiento.borrow().en_marcha(ahora),
+            juice.widget_pendiente.replace(false),
+        ),
+        None => (false, false),
+    });
+    if animando || pendiente {
+        pintar_widget();
+    }
+    animando
 }
 
 fn al_cerrar_el_menu() {
@@ -835,7 +941,12 @@ unsafe extern "system" fn procedimiento_control(
 ) -> LRESULT {
     unsafe {
         match msg {
+            WM_JUICE_PULSAR => {
+                fijar_pulsada(zona_de(lparam));
+                LRESULT(0)
+            }
             WM_JUICE_MENU | WM_JUICE_CLIC_IZQUIERDO => {
+                fijar_pulsada(None);
                 let anterior = HWND(wparam.0 as *mut _);
                 let izquierdo = msg == WM_JUICE_CLIC_IZQUIERDO;
                 al_hacer_clic(hwnd, anterior, zona_de(lparam), izquierdo);
@@ -854,6 +965,9 @@ unsafe extern "system" fn procedimiento_control(
                 LRESULT(0)
             }
             WM_JUICE_RATON => {
+                if zona_de(lparam).is_none() {
+                    fijar_pulsada(None);
+                }
                 al_mover_el_raton(hwnd, zona_de(lparam));
                 LRESULT(0)
             }
@@ -882,6 +996,10 @@ unsafe extern "system" fn procedimiento_control(
                 }
                 LRESULT(0)
             }
+            WM_JUICE_FOTOGRAMA => {
+                fotograma();
+                LRESULT(0)
+            }
             WM_JUICE_LECTURAS => {
                 al_llegar_lecturas();
                 LRESULT(0)
@@ -898,6 +1016,9 @@ unsafe extern "system" fn procedimiento_control(
             // Tema, escala, resolución o barra nueva. Son mensajes enviados (pueden llegar
             // en mitad de otra llamada): se encola la vigilancia en vez de hacerla aquí.
             WM_SETTINGCHANGE | WM_DISPLAYCHANGE | WM_DPICHANGED => {
+                if msg == WM_SETTINGCHANGE && animacion::reloj().is_some() {
+                    animacion::fijar_efectos(animacion::leer_efectos_de_windows());
+                }
                 pedir_vigilancia(hwnd);
                 DefWindowProcW(hwnd, msg, wparam, lparam)
             }
