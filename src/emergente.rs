@@ -29,12 +29,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SPACE, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IDC_ARROW, IsWindow, LoadCursorW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowRect, HWND_TOPMOST, IDC_ARROW, IsWindow, LoadCursorW,
     MA_NOACTIVATE, PostMessageW, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SetForegroundWindow, SetWindowPos, ShowWindow, ULW_ALPHA,
     UpdateLayeredWindow, WA_INACTIVE, WINDOW_EX_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED,
     WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONUP, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WM_NCHITTEST, WM_RBUTTONUP, WNDCLASSEXW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{Error, PCWSTR, Result, w};
@@ -319,8 +319,8 @@ thread_local! {
     static CERRADO_POR_CLIC_FUERA: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
-/// Abre `menu` encima de la barra, centrado sobre el ancla, y le da el teclado. Si ya había
-/// uno abierto, lo cierra antes. `anterior` es la ventana a la que devolver el foco al
+/// Abre `menu` encima de la barra, centrado sobre el ancla, y le da el teclado. Cierra
+/// antes el menú o el desplegable que hubiera abierto. `anterior` es la ventana a la que devolver el foco al
 /// cerrarlo con Esc o al elegir.
 pub fn abrir_menu(
     dueno: HWND,
@@ -330,6 +330,7 @@ pub fn abrir_menu(
     anterior: HWND,
 ) -> Result<()> {
     cerrar_menu(false);
+    cerrar_desplegable(false);
     let dibujado = pintor.dibujar_menu(&menu, None, ancla.tema, ancla.escala)?;
     let origen = colocar_encima(ancla, dibujado.caja);
     let capa = Capa::crear(dueno, CLASE_MENU, WINDOW_EX_STYLE(0))?;
@@ -367,6 +368,13 @@ pub fn abrir_menu(
         let _ = SetForegroundWindow(hwnd);
     }
     Ok(())
+}
+
+/// Hay un menú o el desplegable abierto.
+pub fn hay_abierto() -> bool {
+    let menu = MENU.with(|m| m.try_borrow().map_or(true, |m| m.is_some()));
+    let desplegable = DESPLEGABLE.with(|d| d.try_borrow().map_or(true, |d| d.is_some()));
+    menu || desplegable
 }
 
 /// El último menú se cerró por un clic fuera hace muy poco: el clic que lo cerró era
@@ -714,6 +722,22 @@ fn punto_de(lparam: LPARAM) -> (i32, i32) {
     (x, y)
 }
 
+/// `HTTRANSPARENT` (`winuser.h`): el clic pasa a la ventana de debajo si es de este hilo.
+const HTTRANSPARENT: isize = -1;
+
+/// El punto de pantalla de `lparam` cae en la sombra de la ventana `hwnd` (fuera de su
+/// `caja`). La sombra del menú y del desplegable tapa un poco el Widget: un clic ahí debe
+/// llegarle a él (p. ej. clic derecho en el Selector con el desplegable abierto).
+fn en_la_sombra(hwnd: HWND, lparam: LPARAM, caja: Caja) -> bool {
+    let mut ventana = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut ventana) }.is_err() {
+        return false;
+    }
+    let (x, y) = punto_de(lparam);
+    let (x, y) = (x - ventana.left, y - ventana.top);
+    !(x >= caja.x && x < caja.x + caja.ancho && y >= caja.y && y < caja.y + caja.alto)
+}
+
 /// Aplica `f` al estado del menú si no está prestado (Windows puede enviar mensajes
 /// mientras se crea o destruye una ventana con el estado en uso: esos se ignoran).
 fn con_estado(f: impl FnOnce(&mut EstadoMenu) -> Efecto) -> Efecto {
@@ -731,6 +755,23 @@ unsafe extern "system" fn procedimiento(
 ) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCHITTEST => {
+                let caja = MENU.with(|m| {
+                    let m = m.try_borrow().ok()?;
+                    let m = m.as_ref()?;
+                    if m.principal.capa.hwnd == hwnd {
+                        return Some(m.principal.dibujado.caja);
+                    }
+                    match &m.submenu {
+                        Some((_, n)) if n.capa.hwnd == hwnd => Some(n.dibujado.caja),
+                        _ => None,
+                    }
+                });
+                match caja {
+                    Some(caja) if en_la_sombra(hwnd, lparam, caja) => LRESULT(HTTRANSPARENT),
+                    _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+            }
             // El submenú no se activa al hacer clic: el principal se queda el teclado.
             WM_MOUSEACTIVATE => {
                 let es_principal = MENU.with(|m| {
@@ -1113,6 +1154,16 @@ unsafe extern "system" fn procedimiento_desplegable(
 ) -> LRESULT {
     unsafe {
         match msg {
+            WM_NCHITTEST => {
+                let caja = DESPLEGABLE.with(|d| {
+                    let d = d.try_borrow().ok()?;
+                    d.as_ref().map(|d| d.dibujado.caja)
+                });
+                match caja {
+                    Some(caja) if en_la_sombra(hwnd, lparam, caja) => LRESULT(HTTRANSPARENT),
+                    _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+                }
+            }
             WM_LBUTTONDOWN => {
                 let (x, y) = punto_de(lparam);
                 aplicar_desplegable(con_desplegable(|d| d.al_pulsar(hwnd, x, y)));

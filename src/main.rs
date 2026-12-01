@@ -97,8 +97,9 @@ struct Juice {
     ficha_en: Cell<Option<usize>>,
     /// Zona sobre la que está abierto el menú.
     menu_en: Cell<Option<usize>>,
-    /// Zona sobre la que se abrió el último menú (para que un clic sobre ella lo cierre).
-    ultimo_menu_en: Cell<Option<usize>>,
+    /// Zona sobre la que se abrió el último menú y si era el desplegable de Salidas (para
+    /// que un clic que abriría lo mismo lo cierre).
+    ultimo_menu_en: Cell<Option<(usize, bool)>>,
     /// Preferencias del usuario (Ocultos, Fijados, últimos Niveles), cargadas al arrancar.
     preferencias: RefCell<Preferencias>,
     /// Cuándo se guardaron las preferencias por última vez.
@@ -537,10 +538,16 @@ fn al_mover_el_raton(control: HWND, zona: Option<usize>) {
 /// plano antes del clic.
 fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>, izquierdo: bool) {
     let zona = zona.unwrap_or(0);
-    // Un clic sobre la zona del menú que acaba de cerrarse (el propio clic lo ha cerrado
-    // al quitarle el primer plano) no lo vuelve a abrir: hace de interruptor.
+    let es_desplegable = izquierdo && zona_es_selector(Some(zona));
+    // Un clic que abriría lo mismo que está abierto (o que acaba de cerrarse porque el
+    // propio clic le quitó el primer plano) lo cierra: hace de interruptor. Si abriría
+    // otra cosa (clic derecho con el desplegable abierto), la abre en su lugar.
     let ultimo = JUICE.with_borrow(|j| j.as_ref().and_then(|j| j.ultimo_menu_en.get()));
-    if emergente::recien_cerrado_por_clic() && ultimo == Some(zona) {
+    if ultimo == Some((zona, es_desplegable))
+        && (emergente::hay_abierto() || emergente::recien_cerrado_por_clic())
+    {
+        emergente::cerrar_menu(true);
+        emergente::cerrar_desplegable(true);
         return;
     }
     ocultar_ficha(control);
@@ -578,7 +585,7 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>, izquierdo: 
             JUICE.with_borrow(|j| {
                 if let Some(juice) = j {
                     juice.menu_en.set(Some(zona));
-                    juice.ultimo_menu_en.set(Some(zona));
+                    juice.ultimo_menu_en.set(Some((zona, es_desplegable)));
                 }
             });
             redibujar();
@@ -672,6 +679,10 @@ fn al_cambiar_el_audio(clase: usize) {
 }
 
 fn al_cerrar_el_menu() {
+    // El aviso llega encolado: si entretanto se abrió otro, ese sigue resaltando su zona.
+    if emergente::hay_abierto() {
+        return;
+    }
     JUICE.with_borrow(|j| {
         if let Some(juice) = j {
             juice.menu_en.set(None);
