@@ -50,6 +50,10 @@ pub enum IconoMenu {
     Refrescar,
     /// Encendido.
     Salir,
+    /// Altavoz con ondas (mostrar el Selector de audio).
+    Altavoz,
+    /// Cohete (iniciar con Windows).
+    Cohete,
     /// El icono del tipo de Dispositivo (el de su Indicador).
     Dispositivo(TipoDispositivo),
     /// El icono del tipo de Salida de audio.
@@ -65,6 +69,11 @@ pub struct Opcion {
     pub accion: Option<Accion>,
     /// Marca ✓ en el hueco del icono.
     pub marcada: bool,
+    /// Interruptor a la derecha, encendido o apagado: la opción activa o desactiva algo y
+    /// elegirla no cierra el menú.
+    pub interruptor: Option<bool>,
+    /// Con un submenú vacío, lo que se lee a la derecha en vez del contador ("Ninguno").
+    pub vacia: &'static str,
     /// Una opción deshabilitada se ve atenuada y no se puede elegir.
     pub habilitada: bool,
     /// Submenú que abre la opción (con flecha ▸).
@@ -78,6 +87,8 @@ impl Opcion {
             icono,
             accion: Some(accion),
             marcada: false,
+            interruptor: None,
+            vacia: "",
             habilitada: true,
             submenu: None,
         }
@@ -107,8 +118,8 @@ pub struct Menu {
     pub elementos: Vec<Elemento>,
 }
 
-/// Menú general de juice. `inicio_activo` dice si juice se inicia con Windows (la marca
-/// de su opción). El submenú "Dispositivos ocultos" lista los Ocultos de las
+/// Menú general de juice. `inicio_activo` dice si juice se inicia con Windows (el
+/// interruptor de su opción). El submenú "Dispositivos ocultos" lista los Ocultos de las
 /// `preferencias`; sin ninguno, está deshabilitado.
 pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
     let ocultos: Vec<Elemento> = preferencias
@@ -147,6 +158,8 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                 icono: IconoMenu::Ojo,
                 accion: None,
                 marcada: false,
+                interruptor: None,
+                vacia: "Ninguno",
                 habilitada: !ocultos.is_empty(),
                 submenu: Some(Menu {
                     cabecera: None,
@@ -158,6 +171,8 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                 icono: IconoMenu::Ojo,
                 accion: None,
                 marcada: false,
+                interruptor: None,
+                vacia: "Ninguna",
                 habilitada: !salidas_ocultas.is_empty(),
                 submenu: Some(Menu {
                     cabecera: None,
@@ -165,18 +180,18 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                 }),
             }),
             Elemento::Opcion(Opcion {
-                marcada: !preferencias.selector_oculto,
+                interruptor: Some(!preferencias.selector_oculto),
                 ..Opcion::nueva(
                     "Salida de audio",
-                    IconoMenu::Ninguno,
+                    IconoMenu::Altavoz,
                     Accion::AlternarSelector,
                 )
             }),
             Elemento::Opcion(Opcion {
-                marcada: inicio_activo,
+                interruptor: Some(inicio_activo),
                 ..Opcion::nueva(
                     "Iniciar con Windows",
-                    IconoMenu::Ninguno,
+                    IconoMenu::Cohete,
                     Accion::AlternarInicio,
                 )
             }),

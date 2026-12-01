@@ -2,6 +2,7 @@
 //!
 //! Vocabulario del dominio: Dispositivo, Nivel, Widget, Indicador, Pila, Tramo…
 
+pub mod animacion;
 pub mod audio;
 pub mod barra;
 pub mod bluetooth;

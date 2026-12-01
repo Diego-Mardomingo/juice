@@ -40,7 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{Error, PCWSTR, Result, w};
 
 use crate::dibujo::{
-    Caja, DesplegableDibujado, Ficha, Imagen, MenuDibujado, Objetivo, Pintor, Resalte, Tema,
+    AspectoDesplegable, Caja, DesplegableDibujado, Ficha, Imagen, MenuDibujado, Objetivo, Pintor, Resalte, Tema,
 };
 use crate::menu::{Accion, Direccion, Elemento, Menu};
 use crate::selector::{ModeloDesplegable, volumen_con_rueda, volumen_en};
@@ -440,6 +440,8 @@ fn area_de_trabajo(punto: POINT) -> RECT {
 enum Efecto {
     Nada,
     Elegir(Accion),
+    /// Mandar la acción al dueño sin cerrar (un interruptor).
+    Avisar(Accion),
     Cerrar { devolver_foco: bool },
     AbrirSubmenu { opcion: usize, con_teclado: bool },
     CerrarSubmenu,
@@ -480,16 +482,31 @@ impl EstadoMenu {
         }
     }
 
-    /// Qué hace elegir la opción `i` de un nivel.
-    fn activar(&self, en_submenu: bool, i: usize, con_teclado: bool) -> Efecto {
+    /// Qué hace elegir la opción `i` de un nivel. Un interruptor cambia en el sitio y el
+    /// menú sigue abierto.
+    fn activar(&mut self, en_submenu: bool, i: usize, con_teclado: bool) -> Efecto {
+        let (pintor, tema, escala) = (&self.pintor, self.tema, self.escala);
         let nivel = if en_submenu {
-            match &self.submenu {
+            match &mut self.submenu {
                 Some((_, n)) => n,
                 None => return Efecto::Nada,
             }
         } else {
-            &self.principal
+            &mut self.principal
         };
+        if let Some(Elemento::Opcion(o)) = nivel.menu.elementos.get_mut(i)
+            && o.habilitada
+            && let (Some(encendido), Some(accion)) = (o.interruptor, o.accion.clone())
+        {
+            o.interruptor = Some(!encendido);
+            if let Ok(dibujado) = pintor.dibujar_menu(&nivel.menu, nivel.resaltada, tema, escala) {
+                nivel.dibujado = dibujado;
+                unsafe {
+                    let _ = pintar_capa(nivel.capa.hwnd, &nivel.dibujado.imagen, None, false);
+                }
+            }
+            return Efecto::Avisar(accion);
+        }
         match nivel.menu.opcion_elegible(i) {
             Some(o) if o.submenu.is_some() && !en_submenu => Efecto::AbrirSubmenu {
                 opcion: i,
@@ -706,6 +723,10 @@ fn aplicar(efecto: Efecto) {
     match efecto {
         Efecto::Nada => {}
         Efecto::Elegir(accion) => elegir(accion),
+        Efecto::Avisar(accion) => {
+            let dueno = MENU.with_borrow(|m| m.as_ref().map(|m| m.dueno));
+            mandar(dueno, accion);
+        }
         Efecto::Cerrar { devolver_foco } => cerrar_menu(devolver_foco),
         Efecto::AbrirSubmenu {
             opcion,
@@ -844,6 +865,8 @@ struct EstadoDesplegable {
     resaltada: Option<Resalte>,
     /// Se está arrastrando el mando del deslizador (con el ratón capturado).
     arrastrando: bool,
+    /// El ratón está sobre el deslizador (el mando se ve activo).
+    sobre_deslizador: bool,
     siguiendo_raton: bool,
     /// Última posición del cursor (cliente) vista en un `WM_MOUSEMOVE`, como en el menú.
     ultimo_cursor: Option<(i32, i32)>,
@@ -886,6 +909,7 @@ pub fn abrir_desplegable(
         origen,
         resaltada: None,
         arrastrando: false,
+        sobre_deslizador: false,
         siguiendo_raton: false,
         ultimo_cursor: None,
         anterior,
@@ -956,9 +980,17 @@ enum EfectoDesplegable {
 
 impl EstadoDesplegable {
     fn repintar(&mut self) {
-        let Ok(dibujado) = self.pintor.dibujar_desplegable(
+        let aspecto = AspectoDesplegable {
+            mando: if self.arrastrando || self.sobre_deslizador {
+                1.0
+            } else {
+                0.0
+            },
+        };
+        let Ok(dibujado) = self.pintor.dibujar_desplegable_con(
             &self.modelo,
             self.resaltada,
+            &aspecto,
             self.ancla.tema,
             self.ancla.escala,
         ) else {
@@ -1046,6 +1078,9 @@ impl EstadoDesplegable {
         // El ratón se suelta fuera del préstamo (ver `procedimiento_desplegable`).
         if self.arrastrando {
             self.arrastrando = false;
+            self.sobre_deslizador =
+                self.dibujado.objetivo_en(x, y) == Some(Objetivo::Deslizador);
+            self.repintar();
             return EfectoDesplegable::Nada;
         }
         match self.dibujado.objetivo_en(x, y) {
@@ -1066,12 +1101,20 @@ impl EstadoDesplegable {
             self.siguiendo_raton = true;
             seguir_salida_del_raton(hwnd);
         }
-        let resalte = match self.dibujado.objetivo_en(x, y) {
+        let objetivo = self.dibujado.objetivo_en(x, y);
+        let sobre_deslizador = objetivo == Some(Objetivo::Deslizador);
+        let resalte = match objetivo {
             Some(Objetivo::Salida(i)) => Some(Resalte::Fila(i)),
             Some(Objetivo::Ocultar(i)) => Some(Resalte::Ocultar(i)),
             _ => None,
         };
-        self.resaltar(resalte);
+        if sobre_deslizador != self.sobre_deslizador {
+            self.sobre_deslizador = sobre_deslizador;
+            self.resaltada = resalte;
+            self.repintar();
+        } else {
+            self.resaltar(resalte);
+        }
         EfectoDesplegable::Nada
     }
 
@@ -1187,7 +1230,9 @@ unsafe extern "system" fn procedimiento_desplegable(
                 con_desplegable(|d| {
                     d.siguiendo_raton = false;
                     if !d.arrastrando {
-                        d.resaltar(None);
+                        d.sobre_deslizador = false;
+                        d.resaltada = None;
+                        d.repintar();
                     }
                     EfectoDesplegable::Nada
                 });

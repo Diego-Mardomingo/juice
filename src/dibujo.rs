@@ -45,7 +45,7 @@ use crate::selector::ModeloSelector;
 mod audio;
 mod emergentes;
 use audio::HUECO_SEPARACION_SELECTOR;
-pub use audio::{DesplegableDibujado, Objetivo, Resalte};
+pub use audio::{AspectoDesplegable, DesplegableDibujado, Objetivo, Resalte};
 pub use emergentes::{Caja, Emergente, Ficha, MenuDibujado};
 
 /// Barra vertical entre el Selector y los Indicadores: alto y opacidad (`currentColor`).
@@ -184,7 +184,27 @@ pub struct Pintor {
     wic: IWICImagingFactory,
     /// Familia de fuente del Nivel (la primera de [`FUENTES`] que esté instalada).
     fuente: HSTRING,
+    /// Últimas sombras calculadas: desenfocarlas cuesta, y al animar una emergente se
+    /// redibuja muchas veces con la misma forma.
+    sombras: std::rc::Rc<std::cell::RefCell<CacheSombras>>,
 }
+
+/// Lo que decide una sombra: tamaño de la imagen, caja, radio, escala y opacidades.
+#[derive(Clone, Copy, PartialEq)]
+struct ClaveSombra {
+    ancho: u32,
+    alto: u32,
+    caja: Caja,
+    radio: f32,
+    escala: f32,
+    opacidades: (f32, f32),
+}
+
+/// Sombras recordadas, de la más antigua a la más reciente.
+type CacheSombras = Vec<(ClaveSombra, std::rc::Rc<Vec<f32>>)>;
+
+/// Cuántas sombras se recuerdan.
+const SOMBRAS_EN_CACHE: usize = 8;
 
 /// Texto preparado para dibujar, en píxeles: su caja de tinta (lo que de verdad se pinta)
 /// relativa al origen del texto, y su caja de línea (ancho de avance y alto de línea,
@@ -211,14 +231,15 @@ impl Pintor {
                 dwrite,
                 wic,
                 fuente,
+                sombras: Default::default(),
             })
         }
     }
 
-    /// Prepara el texto del Nivel ("NN%") a la `escala` dada.
+    /// Prepara el texto del Nivel ("NN %", con espacio fino) a la `escala` dada.
     fn texto_nivel(&self, nivel: u8, escala: f32) -> Result<Texto> {
         self.texto(
-            &format!("{nivel}%"),
+            &format!("{nivel}\u{202F}%"),
             TAMANO_NIVEL * escala,
             DWRITE_FONT_WEIGHT_BOLD,
         )
@@ -676,6 +697,42 @@ impl Pintor {
         }
     }
 
+    /// Sombra de una superficie (ver `emergentes::calcular_sombra`), de la caché si ya se
+    /// calculó una igual.
+    fn sombra(
+        &self,
+        ancho: u32,
+        alto: u32,
+        caja: Caja,
+        radio: f32,
+        escala: f32,
+        opacidades: (f32, f32),
+    ) -> std::rc::Rc<Vec<f32>> {
+        let clave = ClaveSombra {
+            ancho,
+            alto,
+            caja,
+            radio,
+            escala,
+            opacidades,
+        };
+        let mut cache = self.sombras.borrow_mut();
+        if let Some(i) = cache.iter().position(|(c, _)| *c == clave) {
+            let entrada = cache.remove(i);
+            let sombra = entrada.1.clone();
+            cache.push(entrada);
+            return sombra;
+        }
+        let sombra = std::rc::Rc::new(emergentes::calcular_sombra(
+            ancho, alto, caja, radio, escala, opacidades,
+        ));
+        if cache.len() >= SOMBRAS_EN_CACHE {
+            cache.remove(0);
+        }
+        cache.push((clave, sombra.clone()));
+        sombra
+    }
+
     /// Icono cuadrado de la jarra de `lado` píxeles (para el `.ico` del ejecutable).
     pub fn dibujar_icono(&self, lado: u32, tema: Tema) -> Result<Imagen> {
         self.pintar(lado, lado, |rt| self.jarra(rt, 0.0, 0.0, lado as f32, tema))
@@ -790,7 +847,7 @@ impl Pintor {
 /// Alto del fondo del Indicador bajo el ratón, separación a cada lado y radio (DIP).
 const ALTO_RESALTE: f32 = 40.0;
 const HOLGURA_RESALTE: f32 = 5.0;
-const RADIO_RESALTE: f32 = 4.0;
+const RADIO_RESALTE: f32 = 6.0;
 
 /// Fondo suave del Indicador bajo el ratón (blanco al 8 % / negro al 6 %), de la columna
 /// `desde` a `hasta` (px) más una holgura a cada lado, centrado en vertical.

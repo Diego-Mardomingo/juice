@@ -36,7 +36,7 @@ fn un_dispositivo_conectado_aparece_como_indicador() {
             tramo: Tramo::Esmeralda,
             atenuado: false,
             hace: None,
-            texto: "1MORE SonoFlow · 80 %".into(),
+            texto: "1MORE SonoFlow · 80\u{202F}%".into(),
         }])
     );
 }

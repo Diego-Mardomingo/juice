@@ -45,17 +45,27 @@ fn iniciar_con_windows(menu: &Menu) -> &Opcion {
 }
 
 #[test]
-fn la_marca_de_iniciar_con_windows_refleja_si_esta_activo() {
-    assert!(iniciar_con_windows(&menu_general(&Preferencias::default(), true)).marcada);
-    assert!(!iniciar_con_windows(&menu_general(&Preferencias::default(), false)).marcada);
+fn el_interruptor_de_iniciar_con_windows_refleja_si_esta_activo() {
+    let activo = menu_general(&Preferencias::default(), true);
+    let inactivo = menu_general(&Preferencias::default(), false);
+    assert_eq!(iniciar_con_windows(&activo).interruptor, Some(true));
+    assert_eq!(iniciar_con_windows(&inactivo).interruptor, Some(false));
+    assert!(!iniciar_con_windows(&activo).marcada);
 }
 
 #[test]
-fn iniciar_con_windows_no_lleva_icono_solo_la_marca() {
+fn iniciar_con_windows_lleva_su_propio_icono() {
     assert_eq!(
         iniciar_con_windows(&menu_general(&Preferencias::default(), true)).icono,
-        IconoMenu::Ninguno
+        IconoMenu::Cohete
     );
+}
+
+#[test]
+fn los_submenus_de_ocultos_dicen_que_estan_vacios() {
+    let menu = menu_general(&Preferencias::default(), false);
+    assert_eq!(opcion_con_texto(&menu, "Dispositivos ocultos").vacia, "Ninguno");
+    assert_eq!(opcion_con_texto(&menu, "Salidas ocultas").vacia, "Ninguna");
 }
 
 #[test]
@@ -75,8 +85,8 @@ fn cada_opcion_del_menu_general_lleva_su_icono_y_su_accion() {
             (IconoMenu::Refrescar, Some(Accion::Refrescar)),
             (IconoMenu::Ojo, None),
             (IconoMenu::Ojo, None),
-            (IconoMenu::Ninguno, Some(Accion::AlternarSelector)),
-            (IconoMenu::Ninguno, Some(Accion::AlternarInicio)),
+            (IconoMenu::Altavoz, Some(Accion::AlternarSelector)),
+            (IconoMenu::Cohete, Some(Accion::AlternarInicio)),
             (IconoMenu::Salir, Some(Accion::Salir)),
         ]
     );
@@ -94,15 +104,17 @@ fn opcion_con_texto<'a>(menu: &'a Menu, texto: &str) -> &'a Opcion {
 }
 
 #[test]
-fn salida_de_audio_esta_marcada_mientras_se_ve_el_selector() {
+fn salida_de_audio_esta_encendida_mientras_se_ve_el_selector() {
     let por_defecto = menu_general(&Preferencias::default(), false);
-    assert!(opcion_con_texto(&por_defecto, "Salida de audio").marcada);
+    let opcion = opcion_con_texto(&por_defecto, "Salida de audio");
+    assert_eq!(opcion.interruptor, Some(true));
+    assert_eq!(opcion.icono, IconoMenu::Altavoz);
     let oculto = Preferencias {
         selector_oculto: true,
         ..Preferencias::default()
     };
     let menu = menu_general(&oculto, false);
-    assert!(!opcion_con_texto(&menu, "Salida de audio").marcada);
+    assert_eq!(opcion_con_texto(&menu, "Salida de audio").interruptor, Some(false));
 }
 
 #[test]
@@ -124,6 +136,8 @@ fn opcion(texto: &str, habilitada: bool) -> Elemento {
         icono: IconoMenu::Ninguno,
         accion: Some(Accion::Refrescar),
         marcada: false,
+        interruptor: None,
+        vacia: "",
         habilitada,
         submenu: None,
     })

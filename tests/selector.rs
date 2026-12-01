@@ -11,7 +11,7 @@ use juice::selector::{
 #[test]
 fn el_nombre_corto_es_el_de_la_interfaz_entre_parentesis() {
     assert_eq!(nombre_corto("Auriculares (Pixel Buds)"), "Pixel Buds");
-    assert_eq!(nombre_corto("Auriculares (1MORE SonoFlow)"), "1MORE SonoF…");
+    assert_eq!(nombre_corto("Auriculares (1MORE SonoFlow)"), "1MORE SonoFlow");
 }
 
 #[test]
@@ -38,19 +38,12 @@ fn con_un_controlador_generico_el_nombre_corto_es_la_descripcion() {
 }
 
 #[test]
-fn el_nombre_corto_se_recorta_a_12_caracteres_con_puntos_suspensivos() {
-    assert_eq!(nombre_corto("Auriculares (123456789012)"), "123456789012");
-    assert_eq!(nombre_corto("Auriculares (1234567890123)"), "12345678901…");
-    // Sin espacio colgando antes de los puntos.
+fn el_nombre_corto_no_se_recorta_la_barra_lo_desvanece() {
     assert_eq!(
-        nombre_corto("Auriculares (Logitech G Pro X)"),
-        "Logitech G…"
+        nombre_corto("Auriculares (Logitech G Pro X Wireless)"),
+        "Logitech G Pro X Wireless"
     );
-    // Cuenta caracteres, no bytes.
-    assert_eq!(
-        nombre_corto("Auriculares (Cascos ágiles ñandú)"),
-        "Cascos ágil…"
-    );
+    assert_eq!(nombre_corto("Auriculares ( Cascos ágiles ñandú )"), "Cascos ágiles ñandú");
 }
 
 // ---------- Tipo de Salida ----------
@@ -140,7 +133,7 @@ fn silenciado_la_linea_queda_vacia() {
 fn la_ficha_dice_salida_de_audio_el_nombre_completo_y_el_volumen() {
     let s = selector(&audio(40, false));
     assert_eq!(s.titulo, "Salida de audio · Auriculares (Pixel Buds)");
-    assert_eq!(s.texto_volumen, "40 %");
+    assert_eq!(s.texto_volumen, "40\u{202F}%");
     assert_eq!(selector(&audio(40, true)).texto_volumen, "Silenciado");
 }
 

@@ -140,13 +140,10 @@ pub fn componer_selector(
         texto_volumen: if audio.silenciado {
             "Silenciado".into()
         } else {
-            format!("{volumen} %")
+            format!("{volumen}\u{202F}%")
         },
     })
 }
-
-/// Largo máximo del nombre corto, en caracteres (con los puntos suspensivos).
-const LARGO_NOMBRE_CORTO: usize = 12;
 
 /// Pistas de que la interfaz de una Salida es un controlador genérico, cuyo nombre no dice
 /// nada al usuario ("Realtek(R) Audio", "NVIDIA High Definition Audio"…).
@@ -161,14 +158,15 @@ const CONTROLADORES_GENERICOS: [&str; 6] = [
 
 /// Nombre corto de una Salida para la barra, a partir de su nombre completo de Windows
 /// ("Descripción (Interfaz)"): el de la interfaz, salvo que sea un controlador genérico
-/// (entonces, la descripción), recortado a 12 caracteres con "…".
+/// (entonces, la descripción). No se recorta: si no cabe, la barra lo desvanece por la
+/// derecha.
 pub fn nombre_corto(nombre: &str) -> String {
     let (descripcion, interfaz) = partir_nombre(nombre);
     let elegido = match interfaz {
         Some(interfaz) if !es_generico(interfaz) => interfaz,
         _ => descripcion,
     };
-    recortar(elegido.trim(), LARGO_NOMBRE_CORTO)
+    elegido.trim().to_string()
 }
 
 /// Separa "Descripción (Interfaz)" en sus dos partes. La interfaz puede llevar paréntesis
@@ -199,15 +197,6 @@ fn partir_nombre(nombre: &str) -> (&str, Option<&str>) {
 fn es_generico(interfaz: &str) -> bool {
     let interfaz = interfaz.to_lowercase();
     CONTROLADORES_GENERICOS.iter().any(|g| interfaz.contains(g))
-}
-
-/// `texto` con como mucho `largo` caracteres; si sobra, se corta y se acaba en "…".
-pub fn recortar(texto: &str, largo: usize) -> String {
-    if texto.chars().count() <= largo {
-        return texto.to_string();
-    }
-    let corte: String = texto.chars().take(largo - 1).collect();
-    format!("{}…", corte.trim_end())
 }
 
 /// Cuánto cambia el Volumen cada paso de rueda (o cada flecha del teclado).

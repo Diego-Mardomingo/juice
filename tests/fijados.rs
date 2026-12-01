@@ -55,7 +55,7 @@ fn un_fijado_desconectado_sigue_atenuado_con_su_ultimo_nivel() {
     assert!(i.atenuado);
     assert_eq!(i.nivel, 72);
     assert_eq!(i.hace.as_deref(), Some("hace 10 min"));
-    assert_eq!(i.texto, "1MORE SonoFlow · desconectado · 72 % hace 10 min");
+    assert_eq!(i.texto, "1MORE SonoFlow · desconectado · 72\u{202F}% hace 10 min");
 }
 
 #[test]
@@ -86,7 +86,7 @@ fn al_reconectarse_un_fijado_vuelve_a_verse_normal() {
     let i = &indicadores(&componer(&lecturas, &preferencias, AHORA))[0];
     assert!(!i.atenuado);
     assert_eq!(i.hace, None);
-    assert_eq!(i.texto, "1MORE SonoFlow · 72 %");
+    assert_eq!(i.texto, "1MORE SonoFlow · 72\u{202F}%");
 }
 
 #[test]

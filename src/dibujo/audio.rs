@@ -4,10 +4,12 @@
 
 use std::ops::Range;
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F, D2D1_GRADIENT_STOP};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+    D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
+use windows::core::Interface;
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -33,6 +35,9 @@ const SEPARACION_FLECHA: f32 = 4.0;
 const LADO_ICONO: f32 = 16.0;
 const SEPARACION_ICONO: f32 = 6.0;
 const TAMANO_NOMBRE: f32 = 12.5;
+/// Ancho máximo del nombre; si no cabe, se desvanece por la derecha a partir del 72 %.
+const ANCHO_MAXIMO_NOMBRE: f32 = 96.0;
+const INICIO_DESVANECIDO: f32 = 0.72;
 /// Línea de Volumen: separación bajo el nombre, alto y opacidad de su fondo.
 const SEPARACION_LINEA: f32 = 3.0;
 const ALTO_LINEA: f32 = 2.0;
@@ -46,22 +51,28 @@ const ALTO_LINEA_FICHA: f32 = 4.0;
 
 /// Desplegable.
 const ANCHO_DESPLEGABLE: f32 = 300.0;
-const RELLENO_DESPLEGABLE: f32 = 4.0;
+const RELLENO_DESPLEGABLE: f32 = 5.0;
 const RELLENO_LATERAL: f32 = 10.0;
 const TAMANO_TITULO: f32 = 12.0;
 const ALTO_FILA_VOLUMEN: f32 = 36.0;
 const ALTO_FILA: f32 = 32.0;
 const TAMANO_TEXTO: f32 = 13.0;
 const ALTO_PISTA: f32 = 4.0;
-const RADIO_MANDO: f32 = 7.0;
-const RADIO_HALO: f32 = 11.0;
+/// Mando del deslizador (E7): en reposo pequeño y sin halo; activo (ratón encima o
+/// arrastrando), más grande y con halo.
+const RADIO_MANDO_REPOSO: f32 = 6.0;
+const RADIO_MANDO_ACTIVO: f32 = 8.0;
+const RADIO_HALO: f32 = 12.0;
 const OPACIDAD_HALO: f32 = 0.25;
+/// "%" del Volumen (E11): tamaño y separación del número.
+const TAMANO_PORCENTAJE: f32 = 11.0;
+const SEPARACION_PORCENTAJE: f32 = 1.0;
 /// Silenciado: relleno y mando del deslizador a esta opacidad.
 const OPACIDAD_DESLIZADOR_SILENCIADO: f32 = 0.4;
 const SEPARACION: f32 = 10.0;
 const HUECO_SEPARADOR: f32 = 4.0;
-const MARGEN_SEPARADOR: f32 = 6.0;
-const RADIO_FILA: f32 = 4.0;
+const MARGEN_SEPARADOR: f32 = 0.0;
+const RADIO_FILA: f32 = 6.0;
 /// Trazo de los iconos del desplegable en unidades de la rejilla de 24.
 const TRAZO_MENU: f32 = 1.6;
 const TRAZO_MARCA: f32 = 1.8;
@@ -125,6 +136,9 @@ pub(super) struct SelectorColocado<'a> {
     icono: (f32, f32, f32),
     nombre: Texto,
     nombre_origen: Vector2,
+    /// Columnas que ocupa el nombre y si se ha cortado (entonces se desvanece).
+    nombre_caja: (f32, f32),
+    nombre_cortado: bool,
     linea: D2D_RECT_F,
 }
 
@@ -155,7 +169,9 @@ impl Pintor {
             nombre_x - nombre.tinta_izquierda,
             arriba - referencia.tinta_arriba,
         );
-        let ancho_nombre = nombre.tinta_ancho.round().max(1.0);
+        let maximo = px(ANCHO_MAXIMO_NOMBRE);
+        let nombre_cortado = nombre.tinta_ancho > maximo;
+        let ancho_nombre = nombre.tinta_ancho.round().clamp(1.0, maximo);
         let y_linea = (arriba + referencia.tinta_alto + separacion).round();
         let linea = D2D_RECT_F {
             left: nombre_x,
@@ -171,6 +187,8 @@ impl Pintor {
             icono: (icono_x, (centro - lado_icono / 2.0).round(), lado_icono),
             nombre,
             nombre_origen,
+            nombre_caja: (nombre_x, nombre_x + ancho_nombre),
+            nombre_cortado,
             linea,
         })
     }
@@ -206,12 +224,54 @@ impl Pintor {
             };
             let (x, y, lado) = s.icono;
             self.icono_salida(rt, x, y, lado, s.modelo.tipo, &texto, TRAZO_ICONO)?;
+            let desvanecido = if s.nombre_cortado {
+                let (desde, hasta) = s.nombre_caja;
+                let paradas = [
+                    D2D1_GRADIENT_STOP {
+                        position: INICIO_DESVANECIDO,
+                        color: rgba(0x000000, 1.0),
+                    },
+                    D2D1_GRADIENT_STOP {
+                        position: 1.0,
+                        color: rgba(0x000000, 0.0),
+                    },
+                ];
+                let coleccion = rt.CreateGradientStopCollection(
+                    &paradas,
+                    D2D1_GAMMA_2_2,
+                    D2D1_EXTEND_MODE_CLAMP,
+                )?;
+                let degradado = rt.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                        startPoint: punto(desde, 0.0),
+                        endPoint: punto(hasta, 0.0),
+                    },
+                    None,
+                    &coleccion,
+                )?;
+                let mut parametros = parametros_capa(1.0);
+                parametros.contentBounds = D2D_RECT_F {
+                    left: desde,
+                    top: f32::MIN,
+                    right: hasta,
+                    bottom: f32::MAX,
+                };
+                parametros.opacityBrush = std::mem::ManuallyDrop::new(Some(degradado.cast()?));
+                let capa = rt.CreateLayer(None)?;
+                rt.PushLayer(&parametros, &capa);
+                Some(capa)
+            } else {
+                None
+            };
             rt.DrawTextLayout(
                 s.nombre_origen,
                 &s.nombre.layout,
                 &texto,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
             );
+            if desvanecido.is_some() {
+                rt.PopLayer();
+            }
             if capa.is_some() {
                 rt.PopLayer();
             }
@@ -340,12 +400,27 @@ impl Pintor {
 
     // ---------- Desplegable ----------
 
-    /// Dibuja el desplegable «Salida de audio» a la `escala` dada. La Salida bajo el ratón
-    /// (`resalte`) lleva el fondo de hover y, si no es la actual, el ojo para ocultarla.
+    /// Dibuja el desplegable «Salida de audio» a la `escala` dada, en reposo. La Salida
+    /// bajo el ratón (`resalte`) lleva el fondo de hover y, si no es la actual, el ojo para
+    /// ocultarla.
     pub fn dibujar_desplegable(
         &self,
         modelo: &ModeloDesplegable,
         resalte: Option<Resalte>,
+        tema: Tema,
+        escala: f32,
+    ) -> Result<DesplegableDibujado> {
+        let aspecto = AspectoDesplegable::default();
+        self.dibujar_desplegable_con(modelo, resalte, &aspecto, tema, escala)
+    }
+
+    /// Como [`Pintor::dibujar_desplegable`], con el `aspecto` de un momento de sus
+    /// animaciones.
+    pub fn dibujar_desplegable_con(
+        &self,
+        modelo: &ModeloDesplegable,
+        resalte: Option<Resalte>,
+        aspecto: &AspectoDesplegable,
         tema: Tema,
         escala: f32,
     ) -> Result<DesplegableDibujado> {
@@ -370,11 +445,14 @@ impl Pintor {
             TAMANO_TEXTO * s,
             DWRITE_FONT_WEIGHT_BOLD,
         )?;
-        // Sitio para "100": el deslizador no cambia de largo con el número.
+        let porcentaje = self.texto("%", TAMANO_PORCENTAJE * s, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let ancho_porcentaje = porcentaje.ancho.ceil() + px(SEPARACION_PORCENTAJE);
+        // Sitio para "100 %": el deslizador no cambia de largo con el número.
         let ancho_numero = self
             .texto("100", TAMANO_TEXTO * s, DWRITE_FONT_WEIGHT_BOLD)?
             .ancho
-            .ceil();
+            .ceil()
+            + ancho_porcentaje;
         let icono = px(16.0);
         // El nombre deja sitio al ojo, aunque solo se vea bajo el ratón: así no salta.
         let lado_ojo = px(LADO_BOTON_OCULTAR);
@@ -419,7 +497,7 @@ impl Pintor {
         let centro_volumen = (fila_volumen.start + fila_volumen.end) / 2.0;
         let y_icono = (centro_volumen - icono / 2.0).round();
         let derecha_numero = x_contenido + contenido - lateral;
-        let radio = px(RADIO_MANDO);
+        let radio = px(RADIO_MANDO_ACTIVO);
         let pista = (x_icono + icono + px(12.0) + radio)
             ..(derecha_numero - ancho_numero - px(12.0) - radio);
         let holgura_icono = px(6.0);
@@ -497,22 +575,40 @@ impl Pintor {
                     &zumo,
                 );
             }
-            let halo = rt.CreateSolidColorBrush(&rgba(ZUMO, OPACIDAD_HALO), None)?;
+            let activo = aspecto.mando.clamp(0.0, 1.0);
             let circulo = |r: f32| D2D1_ELLIPSE {
                 point: punto(mando_x, cy),
                 radiusX: r,
                 radiusY: r,
             };
-            rt.FillEllipse(&circulo(px(RADIO_HALO)), &halo);
-            rt.FillEllipse(&circulo(radio), &zumo);
+            let radio_mando = (RADIO_MANDO_REPOSO
+                + (RADIO_MANDO_ACTIVO - RADIO_MANDO_REPOSO) * activo)
+                * s;
+            if activo > 0.0 {
+                let halo = rt.CreateSolidColorBrush(&rgba(ZUMO, OPACIDAD_HALO * activo), None)?;
+                let radio_halo = radio_mando + (RADIO_HALO * s - radio_mando) * activo;
+                rt.FillEllipse(&circulo(radio_halo), &halo);
+            }
+            rt.FillEllipse(&circulo(radio_mando), &zumo);
             rt.PopLayer();
+            let alto_volumen = fila_volumen.end - fila_volumen.start;
+            let x_porcentaje = x0 + derecha_numero - porcentaje.ancho.ceil();
             escribir(
                 rt,
                 &numero,
-                x0 + derecha_numero - numero.ancho.ceil(),
+                x_porcentaje - px(SEPARACION_PORCENTAJE) - numero.ancho.ceil(),
                 y0 + fila_volumen.start,
-                fila_volumen.end - fila_volumen.start,
+                alto_volumen,
                 &texto,
+            );
+            // El "%", más pequeño y atenuado, bajado un píxel para acercarse a la base.
+            escribir(
+                rt,
+                &porcentaje,
+                x_porcentaje,
+                y0 + fila_volumen.start + px(1.0),
+                alto_volumen,
+                &suave,
             );
 
             rt.FillRectangle(
@@ -545,7 +641,8 @@ impl Pintor {
                 let mut x = izquierda + lateral;
                 let y_icono = arriba + ((alto_fila - icono) / 2.0).round();
                 if entrada.actual {
-                    self.trazos(rt, &[MARCA], x, y_icono, icono, TRAZO_MARCA, &texto)?;
+                    let zumo = rt.CreateSolidColorBrush(&rgb(ZUMO), None)?;
+                    self.trazos(rt, &[MARCA], x, y_icono, icono, TRAZO_MARCA, &zumo)?;
                 }
                 x += icono + px(SEPARACION);
                 self.icono_salida(rt, x, y_icono, icono, entrada.tipo, &texto, TRAZO_MENU)?;
@@ -627,6 +724,13 @@ impl Pintor {
         }
         self.texto("…", tamano, peso)
     }
+}
+
+/// Cómo se ve el desplegable en un momento de sus animaciones.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AspectoDesplegable {
+    /// Mando del deslizador: 0 en reposo, 1 activo (ratón encima o arrastrando).
+    pub mando: f32,
 }
 
 /// Qué hay bajo el puntero en el desplegable.

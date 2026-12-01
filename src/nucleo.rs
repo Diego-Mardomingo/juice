@@ -183,7 +183,7 @@ pub fn componer(
                 tramo: Tramo::de(nivel),
                 atenuado: false,
                 hace: None,
-                texto: format!("{} · {nivel} %", l.nombre),
+                texto: format!("{} · {nivel}\u{202F}%", l.nombre),
             }
         })
         .collect();
@@ -204,7 +204,7 @@ pub fn componer(
             nivel,
             tramo: Tramo::de(nivel),
             atenuado: true,
-            texto: format!("{} · desconectado · {nivel} % {hace}", recuerdo.nombre),
+            texto: format!("{} · desconectado · {nivel}\u{202F}% {hace}", recuerdo.nombre),
             hace: Some(hace),
         });
     }
