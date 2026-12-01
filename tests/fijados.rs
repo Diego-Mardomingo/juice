@@ -17,6 +17,8 @@ fn cascos(id: &str, nombre: &str, nivel: u8, conectado: bool) -> Lectura {
         tipo: TipoDispositivo::Cascos,
         nivel,
         conectado,
+        dormido: false,
+        bateria: None,
     }
 }
 
@@ -70,6 +72,8 @@ fn un_fijado_que_ni_siquiera_aparece_en_las_lecturas_tambien_se_ve() {
         tipo: TipoDispositivo::Raton,
         nivel: 55,
         conectado: true,
+        dormido: false,
+        bateria: None,
     }];
     let preferencias = fijando(&antes, "vxe:373B:1085", AHORA - 60);
     let modelo = componer(&[], &preferencias, AHORA);
@@ -138,6 +142,8 @@ fn los_cascos_jbl_fijados_desconectados_siguen_entre_el_raton_vxe_y_los_bluetoot
         tipo: TipoDispositivo::Raton,
         nivel: 40,
         conectado: true,
+        dormido: false,
+        bateria: None,
     };
     let jbl = cascos("jbl:0ECB:2115", "JBL Quantum 360", 70, true);
     let bt = cascos("bt:1", "1MORE", 80, true);

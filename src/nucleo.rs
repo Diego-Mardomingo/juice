@@ -33,6 +33,19 @@ pub struct Lectura {
     pub nivel: u8,
     /// Si juice puede leer ahora mismo su Nivel.
     pub conectado: bool,
+    /// Ratón Dormido: cuenta como Conectado, con su último Nivel.
+    pub dormido: bool,
+    /// Lo que el origen sabe de la batería además del Nivel (solo el ratón VXE).
+    pub bateria: Option<DetalleBateria>,
+}
+
+/// Lo que algunos Dispositivos (el ratón VXE) dicen de su batería además del Nivel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetalleBateria {
+    /// Tensión de la batería.
+    pub milivoltios: u16,
+    /// Con el cable puesto.
+    pub cargando: bool,
 }
 
 /// Franja fija de Nivel que decide el color del relleno de la Pila.

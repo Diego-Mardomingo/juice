@@ -15,6 +15,8 @@ fn cascos(nombre: &str, nivel: u8, conectado: bool) -> Lectura {
         tipo: TipoDispositivo::Cascos,
         nivel,
         conectado,
+        dormido: false,
+        bateria: None,
     }
 }
 
@@ -117,6 +119,8 @@ fn raton_vxe(nivel: u8, conectado: bool) -> Lectura {
         tipo: TipoDispositivo::Raton,
         nivel,
         conectado,
+        dormido: false,
+        bateria: None,
     }
 }
 
@@ -140,6 +144,8 @@ fn jbl(nivel: u8) -> Lectura {
         tipo: TipoDispositivo::Cascos,
         nivel,
         conectado: true,
+        dormido: false,
+        bateria: None,
     }
 }
 
@@ -175,6 +181,8 @@ fn un_raton_bluetooth_se_ordena_por_nombre_con_los_demas_bluetooth() {
         tipo: TipoDispositivo::Raton,
         nivel: 60,
         conectado: true,
+        dormido: false,
+        bateria: None,
     };
     let modelo = componer(&[
         cascos("Zeta", 80, true),

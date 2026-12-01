@@ -49,6 +49,12 @@ use crate::dibujo::{
 use crate::menu::{Accion, Direccion, Elemento, Menu};
 use crate::selector::{ModeloDesplegable, volumen_con_rueda, volumen_en};
 
+mod ficha;
+pub use ficha::{
+    abrir_ficha_dispositivo, actualizar_ficha_dispositivo, cerrar_ficha_dispositivo,
+    ficha_dispositivo_abierta,
+};
+
 /// El menú ha elegido una acción: el dueño la recoge con [`tomar_accion`].
 pub const WM_JUICE_ACCION: u32 = WM_APP + 5;
 /// El menú se ha cerrado (con o sin elegir nada).
@@ -455,7 +461,8 @@ pub fn fotograma(ahora: Instant) -> bool {
     let ficha = fotograma_ficha(ahora);
     let menu = fotograma_menu(ahora);
     let desplegable = fotograma_desplegable(ahora);
-    fantasmas || ficha || menu || desplegable
+    let ficha_dispositivo = ficha::fotograma_ficha_dispositivo(ahora);
+    fantasmas || ficha || menu || desplegable || ficha_dispositivo
 }
 
 // ---------- Ficha ----------
@@ -855,6 +862,7 @@ pub fn abrir_menu(
 ) -> Result<()> {
     cerrar_menu(false);
     cerrar_desplegable(false);
+    cerrar_ficha_dispositivo(false);
     capturar_fondo(ancla);
     let mut dibujado = pintor.dibujar_menu(&menu, None, ancla.tema, ancla.escala)?;
     let origen = colocar_encima(ancla, dibujado.caja);
@@ -900,11 +908,11 @@ pub fn abrir_menu(
     Ok(())
 }
 
-/// Hay un menú o el desplegable abierto.
+/// Hay un menú, el desplegable o la ficha de un Dispositivo abiertos.
 pub fn hay_abierto() -> bool {
     let menu = MENU.with(|m| m.try_borrow().map_or(true, |m| m.is_some()));
     let desplegable = DESPLEGABLE.with(|d| d.try_borrow().map_or(true, |d| d.is_some()));
-    menu || desplegable
+    menu || desplegable || ficha::hay_ficha_abierta()
 }
 
 /// El último menú se cerró por un clic fuera hace muy poco: el clic que lo cerró era
@@ -1524,6 +1532,7 @@ pub fn abrir_desplegable(
 ) -> Result<()> {
     cerrar_menu(false);
     cerrar_desplegable(false);
+    cerrar_ficha_dispositivo(false);
     capturar_fondo(ancla);
     let mut dibujado = pintor.dibujar_desplegable(&modelo, None, ancla.tema, ancla.escala)?;
     let origen = colocar_encima(ancla, dibujado.caja);

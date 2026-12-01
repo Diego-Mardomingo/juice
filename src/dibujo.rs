@@ -44,12 +44,14 @@ use crate::selector::ModeloSelector;
 
 mod audio;
 mod emergentes;
+mod ficha;
 use audio::HUECO_SEPARACION_SELECTOR;
 pub use audio::{AspectoDesplegable, DesplegableDibujado, Objetivo, Resalte};
 pub use emergentes::{
     AspectoMenu, Caja, Emergente, Ficha, MenuDibujado, ResalteMenu, color_superficie,
     radio_superficie,
 };
+pub use ficha::{AspectoFicha, FichaDibujada};
 
 /// Barra vertical entre el Selector y los Indicadores: alto y opacidad (`currentColor`).
 const ALTO_SEPARACION_SELECTOR: f32 = 18.0;

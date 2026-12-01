@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 use codec::{Bateria, Comando, InformeInvalido, LARGO, Mensaje, interpretar, peticion};
 use hid::Receptor;
 
-use crate::nucleo::{Lectura, TipoDispositivo};
+use crate::nucleo::{DetalleBateria, Lectura, TipoDispositivo};
 use crate::registro::registrar;
 
 /// Identidad estable del ratón: familia VXE + VID:PID del receptor.
@@ -75,8 +75,8 @@ pub const SIESTA_MAXIMA: Duration = Duration::from_secs(15 * 60);
 /// [`SIESTA_MAXIMA`], cuenta como Dormido: Conectado y con su último Nivel.
 #[derive(Debug, Default)]
 pub struct Memoria {
-    /// Último Nivel leído y cuándo.
-    ultimo: Option<(u8, Instant)>,
+    /// Última batería leída y cuándo.
+    ultimo: Option<(Bateria, Instant)>,
 }
 
 impl Memoria {
@@ -84,20 +84,20 @@ impl Memoria {
     /// del ratón para el Lector. Un `Err` cuenta como Dormido: el receptor está, pero no ha
     /// contestado bien. Sin receptor, el ratón desaparece y se olvida su Nivel.
     pub fn leer(&mut self, consulta: Result<Estado, String>, ahora: Instant) -> Option<Lectura> {
-        let nivel = match consulta {
+        let (bateria, dormido) = match consulta {
             Ok(Estado::Conectado(bateria)) => {
-                self.ultimo = Some((bateria.nivel, ahora));
-                bateria.nivel
+                self.ultimo = Some((bateria, ahora));
+                (bateria, false)
             }
             Ok(Estado::SinReceptor) => {
                 self.ultimo = None;
                 return None;
             }
             Ok(Estado::RatonDesconectado) | Err(_) => match self.ultimo {
-                Some((nivel, momento))
+                Some((bateria, momento))
                     if ahora.saturating_duration_since(momento) < SIESTA_MAXIMA =>
                 {
-                    nivel
+                    (bateria, true)
                 }
                 _ => return None,
             },
@@ -106,8 +106,13 @@ impl Memoria {
             id: ID.into(),
             nombre: NOMBRE.into(),
             tipo: TipoDispositivo::Raton,
-            nivel,
+            nivel: bateria.nivel,
             conectado: true,
+            dormido,
+            bateria: Some(DetalleBateria {
+                milivoltios: bateria.milivoltios,
+                cargando: bateria.cargando,
+            }),
         })
     }
 }
