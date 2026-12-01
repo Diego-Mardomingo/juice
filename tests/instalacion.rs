@@ -203,5 +203,5 @@ fn desinstalar_lo_quita_todo_incluidos_los_datos() {
 #[test]
 fn desinstalar_sin_haber_instalado_no_es_un_error() {
     let prueba = InstalacionDePrueba::nueva("nada");
-    assert_eq!(prueba.instalacion.desinstalar().unwrap(), false);
+    assert!(!prueba.instalacion.desinstalar().unwrap());
 }

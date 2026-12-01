@@ -12,11 +12,11 @@
 
 <p align="center">
   <b>Un <code>.exe</code> de medio mega que pinta la batería de tus dispositivos inalámbricos<br>
-  dentro de la barra de tareas, a la izquierda del reloj. Sin ventanas, sin red, sin instalador.</b>
+  dentro de la barra de tareas, a la izquierda del reloj. Sin ventanas, sin red, sin permisos de administrador.</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/Diego-Mardomingo/juice/releases/latest/download/juice.exe"><b>⬇ Descargar juice.exe</b></a>
+  <a href="https://github.com/Diego-Mardomingo/juice/releases/latest/download/juice-setup.exe"><b>⬇ Descargar juice</b></a>
   &nbsp;·&nbsp;
   <a href="#instalación">Instalación</a>
   &nbsp;·&nbsp;
@@ -110,14 +110,15 @@ De izquierda a derecha:
 
 ## Instalación
 
-1. Descarga [`juice.exe`](https://github.com/Diego-Mardomingo/juice/releases/latest/download/juice.exe) de la [última versión](https://github.com/Diego-Mardomingo/juice/releases/latest).
-2. Muévelo a una carpeta fija, por ejemplo `%LOCALAPPDATA%\Programs\juice\`.
-3. Ábrelo. Aparece en la barra al momento y queda configurado para **iniciar con Windows** (se puede quitar desde su menú).
+1. Descarga [`juice-setup.exe`](https://github.com/Diego-Mardomingo/juice/releases/latest/download/juice-setup.exe) de la [última versión](https://github.com/Diego-Mardomingo/juice/releases/latest).
+2. Ábrelo. Se instala en un momento, sin preguntas ni permisos de administrador, y juice aparece en la barra.
+
+Queda en el menú Inicio y en **Configuración ▸ Aplicaciones ▸ Aplicaciones instaladas**, y se inicia con Windows (se puede quitar desde su menú). Para actualizar, abre el instalador de la versión nueva: conserva tus preferencias.
 
 > [!NOTE]
-> El `.exe` no está firmado, así que la primera vez Windows SmartScreen avisará de que es una aplicación desconocida. Pulsa **Más información → Ejecutar de todas formas**. Si lo prefieres, puedes [compilarlo tú mismo](#compilar).
+> El instalador no está firmado, así que la primera vez Windows SmartScreen avisará de que es una aplicación desconocida. Pulsa **Más información → Ejecutar de todas formas**. Si lo prefieres, puedes [compilarlo tú mismo](#compilar).
 
-**Para quitarlo:** desmarca *Iniciar con Windows* en el menú, pulsa *Salir* y borra el `.exe` y la carpeta `%APPDATA%\juice\` (preferencias y registro).
+**Para desinstalarlo:** Configuración ▸ Aplicaciones ▸ Aplicaciones instaladas ▸ juice ▸ **Desinstalar**. Se lleva todo: el programa, el acceso directo, el inicio con Windows y sus datos de `%APPDATA%\juice\`.
 
 ## Cómo se usa
 
@@ -136,16 +137,17 @@ De izquierda a derecha:
 
 ## Privacidad
 
-juice **no usa la red**, no instala servicios ni tareas y no manda nada a ningún sitio. Solo guarda dos archivos de texto en `%APPDATA%\juice\`: las preferencias y un registro pequeño de diagnóstico. En reposo usa prácticamente 0 % de CPU y unos 7 MB de memoria.
+juice **no usa la red**, no instala servicios ni tareas y no manda nada a ningún sitio. Solo guarda dos archivos de texto en `%APPDATA%\juice\`: las preferencias y un registro pequeño de diagnóstico. Al desinstalarlo se borran. En reposo usa prácticamente 0 % de CPU y unos 7 MB de memoria.
 
 ## Compilar
 
 Hace falta Windows 10/11 con [Rust](https://rustup.rs/) (toolchain `stable-x86_64-pc-windows-msvc`) y las Build Tools de Visual Studio.
 
 ```powershell
-cargo build --release          # target\release\juice.exe
-cargo test --release           # Núcleo, códecs VXE/JBL e instantáneas de dibujo
-pwsh scripts/desplegar.ps1     # compila, cierra el juice en marcha, lo copia a %LOCALAPPDATA%\Programs\juice\ y lo relanza
+cargo build --release                      # target\release\juice.exe
+cargo run --release --example empaquetar   # target\release\instalador\juice-setup.exe
+cargo test --release                       # Núcleo, códecs VXE/JBL, instalador e instantáneas de dibujo
+pwsh scripts/desplegar.ps1                 # todo lo anterior, y además ejecuta el instalador
 ```
 
 Diagnóstico de cada fuente: `cargo run --example leer_bluetooth`, `leer_vxe`, `leer_jbl` y `leer_audio`. Las imágenes de este README salen de `cargo run --example capturas_readme` y `pwsh scripts/generar_hero.ps1`.
@@ -154,6 +156,7 @@ Diagnóstico de cada fuente: `cargo run --example leer_bluetooth`, `leer_vxe`, `
 <summary><b>Cómo funciona por dentro</b></summary>
 
 - **Rust + Win32 directo** con [`windows-rs`](https://github.com/microsoft/windows-rs), sin framework de interfaz ni runtime async. Un único binario de ~560 KB.
+- **El instalador** es un `.exe` pequeño en Rust que lleva `juice.exe` pegado al final. Instala para el usuario actual (`%LOCALAPPDATA%\Programs\juice\`, entrada en `HKCU\…\Uninstall`, acceso directo del menú Inicio), sin administrador. La desinstalación la hace el propio `juice.exe --desinstalar`.
 - **El Widget** es una ventana en capas reparentada dentro de `Shell_TrayWnd`, anclada a la izquierda de la bandeja. Se dibuja con Direct2D y DirectWrite a un bitmap con alfa por píxel, y se recoloca solo si cambia la resolución, la escala, la bandeja o se reinicia Explorer.
 - **Ratón VXE**: protocolo de informes HID de 17 bytes, tomado del driver [`hid-pulsar`](https://github.com/torvalds/linux/blob/master/drivers/hid/hid-pulsar.c) del kernel Linux.
 - **JBL Quantum 360**: solo lectura de dos informes HID de característica del receptor.

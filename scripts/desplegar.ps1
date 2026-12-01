@@ -19,6 +19,9 @@ if ($LASTEXITCODE -ne 0) { throw 'No se ha podido montar el instalador' }
 
 $instalador = Join-Path $raiz 'target\release\instalador\juice-setup.exe'
 Write-Host 'Instalando...'
-Start-Process $instalador -Wait
+# Solo se espera al instalador: -Wait esperaría también a juice, que sigue en marcha.
+$proceso = Start-Process $instalador -PassThru
+$proceso.WaitForExit()
+if ($proceso.ExitCode -ne 0) { throw "El instalador ha fallado ($($proceso.ExitCode))" }
 $exe = Join-Path $env:LOCALAPPDATA 'Programs\juice\juice.exe'
 Write-Host "Instalado en $exe"
