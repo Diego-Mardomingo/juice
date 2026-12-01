@@ -141,24 +141,30 @@ impl Preferencias {
     /// Guarda las preferencias en `ruta` de forma atómica, creando su carpeta si hace falta.
     pub fn guardar_en(&self, ruta: &Path) -> io::Result<()> {
         let texto = toml::to_string(self).map_err(io::Error::other)?;
-        if let Some(carpeta) = ruta.parent() {
-            fs::create_dir_all(carpeta)?;
-        }
-        let mut temporal = ruta.as_os_str().to_owned();
-        temporal.push(".tmp");
-        let temporal = PathBuf::from(temporal);
-
-        let escrito = fs::File::create(&temporal).and_then(|mut archivo| {
-            archivo.write_all(texto.as_bytes())?;
-            archivo.sync_all()
-        });
-        // En Windows, `rename` sustituye el archivo de destino si ya existe.
-        let resultado = escrito.and_then(|()| fs::rename(&temporal, ruta));
-        if resultado.is_err() {
-            let _ = fs::remove_file(&temporal);
-        }
-        resultado
+        escribir_atomico(ruta, &texto)
     }
+}
+
+/// Escribe `texto` en `ruta` de forma atómica (a un temporal en la misma carpeta y luego
+/// renombrado encima), creando la carpeta si hace falta.
+pub(crate) fn escribir_atomico(ruta: &Path, texto: &str) -> io::Result<()> {
+    if let Some(carpeta) = ruta.parent() {
+        fs::create_dir_all(carpeta)?;
+    }
+    let mut temporal = ruta.as_os_str().to_owned();
+    temporal.push(".tmp");
+    let temporal = PathBuf::from(temporal);
+
+    let escrito = fs::File::create(&temporal).and_then(|mut archivo| {
+        archivo.write_all(texto.as_bytes())?;
+        archivo.sync_all()
+    });
+    // En Windows, `rename` sustituye el archivo de destino si ya existe.
+    let resultado = escrito.and_then(|()| fs::rename(&temporal, ruta));
+    if resultado.is_err() {
+        let _ = fs::remove_file(&temporal);
+    }
+    resultado
 }
 
 /// Ruta del archivo de preferencias (`%APPDATA%\juice\preferencias.toml`).

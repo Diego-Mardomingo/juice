@@ -2,9 +2,7 @@
 //!
 //! Junta en cada ciclo las lecturas de Bluetooth, del ratón VXE y de los cascos JBL. Lee al
 //! arrancar, cada [`INTERVALO`], cuando se le pide con [`Lector::refrescar`] y cuando el
-//! ratón VXE avisa de un cambio. A los cascos JBL no les pregunta más de una vez cada
-//! [`INTERVALO_JBL`]: en los ciclos de en medio repite lo último que dijeron.
-//! Tras cada lectura avisa a la ventana `destino` con [`WM_JUICE_LECTURAS`]; el hilo de
+//! ratón VXE avisa de un cambio. Tras cada lectura avisa a la ventana `destino` con [`WM_JUICE_LECTURAS`]; el hilo de
 //! UI recoge entonces las lecturas con [`Lector::recoger`].
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
@@ -23,14 +21,11 @@ use crate::vxe;
 /// Mensaje que recibe el destino cuando hay lecturas nuevas.
 pub const WM_JUICE_LECTURAS: u32 = WM_APP + 2;
 
-/// Cada cuánto se leen los Dispositivos aunque nadie lo pida. Más corto que lo que tarda
-/// el ratón VXE en dormirse (6–10 s): cada vez que se usa, se lee despierto al menos una
-/// vez. Una lectura cuesta unos 30 ms en este hilo.
-const INTERVALO: Duration = Duration::from_secs(5);
-
-/// Cada cuánto, como mucho, se pregunta al receptor JBL: QuantumENGINE también le pregunta y
-/// conviene molestarlo poco.
-const INTERVALO_JBL: Duration = Duration::from_secs(10);
+/// Cada cuánto se leen todos los Dispositivos aunque nadie lo pida. Corto para que conectar
+/// o desconectar algo se vea casi al momento, y más corto que lo que tarda el ratón VXE en
+/// dormirse (6–10 s): cada vez que se usa, se lee despierto al menos una vez. Una lectura
+/// cuesta unos 30 ms en este hilo, casi todo esperando a los Dispositivos.
+const INTERVALO: Duration = Duration::from_secs(2);
 
 pub struct Lector {
     /// Cada mensaje pide una lectura inmediata. Al soltar el `Lector` el hilo termina.
@@ -84,8 +79,6 @@ impl Lector {
 fn bucle(destino: HWND, peticiones: &Receiver<()>, envio: &Sender<Vec<Lectura>>) {
     let mut fallos_anteriores = Vec::new();
     let mut memoria_vxe = vxe::Memoria::default();
-    // Lo último que dijeron los cascos JBL y cuándo se les preguntó.
-    let mut ultimo_jbl: Option<(Instant, Option<Lectura>)> = None;
     loop {
         let bluetooth::Ciclo {
             mut lecturas,
@@ -96,24 +89,11 @@ fn bucle(destino: HWND, peticiones: &Receiver<()>, envio: &Sender<Vec<Lectura>>)
             fallos.push(format!("vxe: {fallo}"));
         }
         lecturas.extend(memoria_vxe.leer(consulta, Instant::now()));
-        let ahora = Instant::now();
-        match &ultimo_jbl {
-            Some((momento, lectura)) if ahora.duration_since(*momento) < INTERVALO_JBL => {
-                lecturas.extend(lectura.clone());
-            }
-            _ => {
-                // Un fallo de los JBL cuenta como desconectados en este ciclo.
-                let lectura = match jbl::consultar() {
-                    Ok(jbl::Estado::Conectados(nivel)) => Some(jbl::lectura(nivel)),
-                    Ok(jbl::Estado::SinReceptor | jbl::Estado::Desconectados) => None,
-                    Err(fallo) => {
-                        fallos.push(format!("jbl: {fallo}"));
-                        None
-                    }
-                };
-                lecturas.extend(lectura.clone());
-                ultimo_jbl = Some((ahora, lectura));
-            }
+        // Un fallo de los JBL cuenta como desconectados en este ciclo.
+        match jbl::consultar() {
+            Ok(jbl::Estado::Conectados(nivel)) => lecturas.push(jbl::lectura(nivel)),
+            Ok(jbl::Estado::SinReceptor | jbl::Estado::Desconectados) => {}
+            Err(fallo) => fallos.push(format!("jbl: {fallo}")),
         }
         // Un fallo que se repite en cada ciclo se registra solo la primera vez.
         for fallo in &fallos {

@@ -147,13 +147,15 @@ fn instantaneas_de_la_ficha() {
 // ---------- Menú ----------
 
 /// Menú de Indicador completo, como el del mockup: cabecera, dos opciones, el menú
-/// general con submenú y marca.
+/// general con submenú (con uno y vacío) e interruptor.
 fn menu_completo() -> Menu {
     let opcion = |texto: &str, icono, accion: Option<Accion>| Opcion {
         texto: texto.into(),
         icono,
         accion,
         marcada: false,
+        interruptor: None,
+        vacia: "",
         habilitada: true,
         submenu: None,
     };
@@ -191,10 +193,19 @@ fn menu_completo() -> Menu {
                 ..opcion("Dispositivos ocultos", IconoMenu::Ojo, None)
             }),
             Elemento::Opcion(Opcion {
-                marcada: true,
+                vacia: "Ninguna",
+                habilitada: false,
+                submenu: Some(Menu {
+                    cabecera: None,
+                    elementos: Vec::new(),
+                }),
+                ..opcion("Salidas ocultas", IconoMenu::Ojo, None)
+            }),
+            Elemento::Opcion(Opcion {
+                interruptor: Some(true),
                 ..opcion(
                     "Iniciar con Windows",
-                    IconoMenu::Ninguno,
+                    IconoMenu::Cohete,
                     Some(Accion::Refrescar),
                 )
             }),

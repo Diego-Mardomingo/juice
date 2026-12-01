@@ -234,3 +234,38 @@ fn sin_receptor_el_raton_desaparece_al_momento_y_se_olvida() {
             .is_none()
     );
 }
+
+#[test]
+fn un_raton_despierto_trae_su_tension_y_si_tiene_el_cable() {
+    let mut memoria = Memoria::default();
+    let lectura = memoria
+        .leer(
+            Ok(Estado::Conectado(Bateria {
+                nivel: 92,
+                cargando: true,
+                milivoltios: 4105,
+            })),
+            Instant::now(),
+        )
+        .unwrap();
+    assert!(!lectura.dormido);
+    assert_eq!(
+        lectura.bateria,
+        Some(juice::nucleo::DetalleBateria {
+            milivoltios: 4105,
+            cargando: true,
+        })
+    );
+}
+
+#[test]
+fn un_raton_dormido_se_marca_dormido_y_guarda_lo_ultimo_que_se_leyo() {
+    let t0 = Instant::now();
+    let mut memoria = Memoria::default();
+    memoria.leer(Ok(bateria(55)), t0);
+    let lectura = memoria
+        .leer(Ok(Estado::RatonDesconectado), t0 + Duration::from_secs(60))
+        .unwrap();
+    assert!(lectura.dormido);
+    assert_eq!(lectura.bateria.map(|b| b.milivoltios), Some(3900));
+}

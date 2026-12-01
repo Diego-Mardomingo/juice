@@ -56,6 +56,8 @@ pub fn leer() -> Ciclo {
                 tipo: tipo_por_clase(d.clase),
                 nivel,
                 conectado: d.conectado,
+                dormido: false,
+                bateria: None,
             });
         }
     }

@@ -11,6 +11,8 @@ fn cascos(id: &str, nombre: &str, conectado: bool) -> Lectura {
         tipo: TipoDispositivo::Cascos,
         nivel: 80,
         conectado,
+        dormido: false,
+        bateria: None,
     }
 }
 

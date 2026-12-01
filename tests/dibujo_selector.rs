@@ -328,9 +328,9 @@ fn el_mando_del_deslizador_esta_donde_marca_el_volumen() {
         let columnas = columnas_con(&d.imagen, ZUMO);
         let derecha = *columnas.iter().max().unwrap() as i32;
         let esperado = d.pista.start + (d.pista.end - d.pista.start) * i32::from(volumen) / 100;
-        // El borde derecho del mando, a un radio del centro.
+        // El borde derecho del mando en reposo (12 px), a 6 px del centro.
         assert!(
-            (derecha - (esperado + d.radio_mando)).abs() <= 2,
+            (derecha - (esperado + 6)).abs() <= 2,
             "{volumen} %: borde {derecha}, centro esperado {esperado}"
         );
     }

@@ -30,9 +30,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowThreadProcessId, HWND_TOP, IDC_ARROW, IsWindow, LoadCursorW, MA_NOACTIVATE,
     OBJID_WINDOW, PostMessageW, RegisterClassExW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, WINEVENT_OUTOFCONTEXT,
-    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY, WS_EX_TOOLWINDOW,
 };
 use windows::core::{Result, w};
 
@@ -63,6 +63,9 @@ pub const WM_JUICE_RATON: u32 = WM_APP + 4;
 /// Mensaje que pide al dueño volver a medir el entorno (la bandeja se ha movido, ha
 /// cambiado el tema…). Se envía con [`pedir_vigilancia`].
 pub const WM_JUICE_VIGILAR: u32 = WM_APP + 3;
+/// Se ha pulsado un botón del ratón sobre el Widget (la zona va en `lparam`, como en
+/// [`WM_JUICE_MENU`]): la zona se ve hundida hasta que se suelta.
+pub const WM_JUICE_PULSAR: u32 = WM_APP + 12;
 
 /// Encola [`WM_JUICE_VIGILAR`] para `dueno`, salvo que ya haya uno pendiente: la bandeja
 /// se mueve en cada fotograma al auto-ocultarse y basta con una medida.
@@ -366,6 +369,12 @@ unsafe extern "system" fn procedimiento(
                     WPARAM(giro as usize),
                     lparam_de_zona(zona),
                 );
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                let x = (lparam.0 & 0xFFFF) as i16 as i32;
+                let zona = ZONAS.with_borrow(|zonas| zona_en(zonas, x));
+                avisar_al_dueno(hwnd, WM_JUICE_PULSAR, WPARAM(0), lparam_de_zona(zona));
                 LRESULT(0)
             }
             // El dueño decide qué abre cada clic y devuelve después el foco.

@@ -55,5 +55,7 @@ pub fn lectura(nivel: u8) -> Lectura {
         tipo: TipoDispositivo::Cascos,
         nivel,
         conectado: true,
+        dormido: false,
+        bateria: None,
     }
 }
