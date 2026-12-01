@@ -1,6 +1,6 @@
 [package]
 name = "juice"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Nivel de batería de los dispositivos inalámbricos, dentro de la barra de tareas de Windows 11"
 license = "MIT"
