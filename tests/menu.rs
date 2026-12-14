@@ -49,8 +49,31 @@ fn opciones_agrupa_lo_que_se_ve_en_la_barra_y_el_inicio_con_windows() {
             "Fijados desconectados",
             "Ajuste automático",
             "—",
-            "Iniciar con Windows"
+            "Iniciar con Windows",
+            "—",
+            &format!("Versión {}", env!("CARGO_PKG_VERSION")),
         ]
+    );
+}
+
+#[test]
+fn la_version_al_pie_de_opciones_no_se_puede_elegir() {
+    let menu = menu_general(&Preferencias::default(), true);
+    let opciones = submenu(&menu, "Opciones");
+    let ultimo = opciones.elementos.len() - 1;
+    assert!(
+        matches!(&opciones.elementos[ultimo], Elemento::Titulo(t) if t.starts_with("Versión "))
+    );
+    assert_eq!(opciones.opcion_elegible(ultimo), None);
+    // Las flechas la saltan: de "Iniciar con Windows" se da la vuelta a la primera opción.
+    let iniciar = opciones
+        .elementos
+        .iter()
+        .position(|e| matches!(e, Elemento::Opcion(o) if o.texto == "Iniciar con Windows"))
+        .unwrap();
+    assert_eq!(
+        opciones.siguiente(Some(iniciar), juice::menu::Direccion::Abajo),
+        Some(1)
     );
 }
 

@@ -506,7 +506,15 @@ fn los_titulos_de_grupo_no_son_filas_elegibles() {
 fn instantaneas_de_los_submenus() {
     let preferencias = con_ocultos();
     for (texto, nombre) in [("Opciones", "opciones"), ("Ocultos", "ocultos")] {
-        let menu = submenu_general(&preferencias, texto);
+        let mut menu = submenu_general(&preferencias, texto);
+        // Versión fija: la instantánea no cambia con cada versión de juice.
+        for e in &mut menu.elementos {
+            if let Elemento::Titulo(t) = e
+                && *t == juice::menu::texto_version()
+            {
+                *t = "Versión 1.0.0".into();
+            }
+        }
         for (tema, nombre_tema) in TEMAS {
             let img = pintor()
                 .dibujar_menu(&menu, None, tema, 1.5)
