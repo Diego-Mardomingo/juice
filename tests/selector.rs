@@ -260,6 +260,7 @@ fn indicador() -> Indicador {
         nivel: 80,
         tramo: Tramo::Esmeralda,
         atenuado: false,
+        cargando: false,
         hace: None,
         texto: "Ratón VXE · 80 %".into(),
     }
@@ -269,6 +270,7 @@ fn barra(selector: Option<ModeloSelector>, indicadores: ModeloIndicadores) -> Mo
     ModeloWidget {
         selector,
         indicadores,
+        ..ModeloWidget::default()
     }
 }
 

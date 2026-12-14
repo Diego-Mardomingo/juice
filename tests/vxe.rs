@@ -249,12 +249,10 @@ fn un_raton_despierto_trae_su_tension_y_si_tiene_el_cable() {
         )
         .unwrap();
     assert!(!lectura.dormido);
+    assert!(lectura.cargando);
     assert_eq!(
         lectura.bateria,
-        Some(juice::nucleo::DetalleBateria {
-            milivoltios: 4105,
-            cargando: true,
-        })
+        Some(juice::nucleo::DetalleBateria { milivoltios: 4105 })
     );
 }
 

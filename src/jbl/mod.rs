@@ -56,6 +56,7 @@ pub fn lectura(nivel: u8) -> Lectura {
         nivel,
         conectado: true,
         dormido: false,
+        cargando: false,
         bateria: None,
     }
 }

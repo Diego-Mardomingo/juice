@@ -18,6 +18,7 @@ fn cascos(id: &str, nombre: &str, nivel: u8, conectado: bool) -> Lectura {
         nivel,
         conectado,
         dormido: false,
+        cargando: false,
         bateria: None,
     }
 }
@@ -73,6 +74,7 @@ fn un_fijado_que_ni_siquiera_aparece_en_las_lecturas_tambien_se_ve() {
         nivel: 55,
         conectado: true,
         dormido: false,
+        cargando: false,
         bateria: None,
     }];
     let preferencias = fijando(&antes, "vxe:373B:1085", AHORA - 60);
@@ -143,6 +145,7 @@ fn los_cascos_jbl_fijados_desconectados_siguen_entre_el_raton_vxe_y_los_bluetoot
         nivel: 40,
         conectado: true,
         dormido: false,
+        cargando: false,
         bateria: None,
     };
     let jbl = cascos("jbl:0ECB:2115", "JBL Quantum 360", 70, true);
@@ -225,6 +228,7 @@ fn textos(menu: &Menu) -> Vec<&str> {
         .map(|e| match e {
             Elemento::Opcion(o) => o.texto.as_str(),
             Elemento::Separador => "—",
+            Elemento::Titulo(t) => t.as_str(),
         })
         .collect()
 }

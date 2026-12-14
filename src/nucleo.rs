@@ -14,11 +14,37 @@ pub enum TipoDispositivo {
     Cascos,
     Raton,
     Teclado,
+    /// Mando que no es ni de Xbox ni de PlayStation.
     Mando,
+    /// Mando de Xbox.
+    MandoXbox,
+    /// Mando de PlayStation (DualShock, DualSense).
+    MandoPs,
     /// No se ha podido deducir el tipo (o el archivo de preferencias trae uno desconocido).
     #[default]
     #[serde(other)]
     Generico,
+}
+
+impl TipoDispositivo {
+    /// Un mando se distingue por su nombre: «Xbox Wireless Controller», «DualSense…».
+    /// Cualquier otro tipo se queda como está.
+    pub fn precisar_mando(self, nombre: &str) -> Self {
+        if self != TipoDispositivo::Mando {
+            return self;
+        }
+        let nombre = nombre.to_lowercase();
+        if nombre.contains("xbox") {
+            TipoDispositivo::MandoXbox
+        } else if ["playstation", "dualshock", "dualsense", "ps4", "ps5"]
+            .iter()
+            .any(|marca| nombre.contains(marca))
+        {
+            TipoDispositivo::MandoPs
+        } else {
+            self
+        }
+    }
 }
 
 /// Lo que lee un origen (Bluetooth, VXE…) de un Dispositivo en un ciclo.
@@ -35,6 +61,8 @@ pub struct Lectura {
     pub conectado: bool,
     /// Ratón Dormido: cuenta como Conectado, con su último Nivel.
     pub dormido: bool,
+    /// Cargando con el cable (solo lo saben el ratón VXE y el mando de PS4).
+    pub cargando: bool,
     /// Lo que el origen sabe de la batería además del Nivel (solo el ratón VXE).
     pub bateria: Option<DetalleBateria>,
 }
@@ -44,8 +72,6 @@ pub struct Lectura {
 pub struct DetalleBateria {
     /// Tensión de la batería.
     pub milivoltios: u16,
-    /// Con el cable puesto.
-    pub cargando: bool,
 }
 
 /// Franja fija de Nivel que decide el color del relleno de la Pila.
@@ -90,6 +116,8 @@ pub struct Indicador {
     pub tramo: Tramo,
     /// Un Fijado desconectado: se pinta atenuado, con la Pila en gris y su último Nivel.
     pub atenuado: bool,
+    /// Conectado y cargando con el cable.
+    pub cargando: bool,
     /// Cuándo se leyó el Nivel de un atenuado ("hace 10 min"); `None` si está Conectado.
     pub hace: Option<String>,
     /// Texto en una línea: "Nombre · NN %" o "Nombre · desconectado · NN % hace X".
@@ -97,22 +125,48 @@ pub struct Indicador {
 }
 
 /// Lo que el Widget tiene que pintar.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum ModeloIndicadores {
     /// No hay ningún Indicador que mostrar: se pinta la jarra de juice.
+    #[default]
     Jarra,
     /// Indicadores de izquierda a derecha.
     Indicadores(Vec<Indicador>),
 }
 
-/// El Widget entero: el Selector de audio (si se ve) a la izquierda y los Indicadores.
-#[derive(Debug, Clone, PartialEq)]
+/// El Widget entero: el Selector de audio (si se ve) a la izquierda, los Indicadores y,
+/// si no caben todos, la píldora «+N» con los recogidos.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModeloWidget {
     /// El Selector de audio, si se ve.
     pub selector: Option<ModeloSelector>,
     /// Los Indicadores, o la jarra si no hay ninguno (que solo se pinta si tampoco hay
-    /// Selector).
+    /// Selector ni recogidos).
     pub indicadores: ModeloIndicadores,
+    /// Qué partes se quitan para ocupar menos.
+    pub vista: Vista,
+    /// Los Indicadores que no caben en la barra, recogidos en la píldora «+N» del final.
+    pub recogidos: Vec<Indicador>,
+}
+
+/// Partes del Widget que se pueden quitar para que ocupe menos: las quita el usuario en
+/// Opciones o el ajuste automático cuando no cabe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Vista {
+    /// Los Indicadores sin el Nivel en número (solo icono y Pila).
+    pub sin_porcentajes: bool,
+    /// El Selector sin el nombre de la Salida (solo icono y línea de Volumen).
+    pub sin_nombre_salida: bool,
+}
+
+impl Vista {
+    /// Lo que el usuario ha quitado en Opciones.
+    pub fn de(preferencias: &Preferencias) -> Self {
+        Self {
+            sin_porcentajes: preferencias.porcentajes_ocultos,
+            sin_nombre_salida: preferencias.nombre_salida_oculto,
+        }
+    }
 }
 
 /// Lo que hay en una zona del Widget.
@@ -124,12 +178,16 @@ pub enum Zona<'a> {
     Selector(&'a ModeloSelector),
     /// Un Indicador.
     Indicador(&'a Indicador),
+    /// La píldora «+N» con los Indicadores que no caben.
+    Recogidos(&'a [Indicador]),
 }
 
 impl ModeloWidget {
-    /// La jarra solo se pinta si no hay ni Indicadores ni Selector.
+    /// La jarra solo se pinta si no hay ni Indicadores ni Selector ni recogidos.
     pub fn muestra_jarra(&self) -> bool {
-        self.selector.is_none() && matches!(self.indicadores, ModeloIndicadores::Jarra)
+        self.selector.is_none()
+            && matches!(self.indicadores, ModeloIndicadores::Jarra)
+            && self.recogidos.is_empty()
     }
 
     /// Los Indicadores a pintar (ninguno si no hay).
@@ -140,18 +198,89 @@ impl ModeloWidget {
         }
     }
 
-    /// Qué hay en la zona `i` del Widget, de izquierda a derecha: el Selector (si se ve) y
-    /// después los Indicadores; o solo la jarra.
+    /// Qué hay en la zona `i` del Widget, de izquierda a derecha: el Selector (si se ve),
+    /// los Indicadores y la píldora de los recogidos (si hay); o solo la jarra.
     pub fn zona(&self, i: usize) -> Option<Zona<'_>> {
         if self.muestra_jarra() {
             return (i == 0).then_some(Zona::Jarra);
         }
-        match &self.selector {
-            Some(s) if i == 0 => Some(Zona::Selector(s)),
-            Some(_) => self.lista_indicadores().get(i - 1).map(Zona::Indicador),
-            None => self.lista_indicadores().get(i).map(Zona::Indicador),
+        let i = match &self.selector {
+            Some(s) if i == 0 => return Some(Zona::Selector(s)),
+            Some(_) => i - 1,
+            None => i,
+        };
+        let lista = self.lista_indicadores();
+        match lista.get(i) {
+            Some(indicador) => Some(Zona::Indicador(indicador)),
+            None if i == lista.len() && !self.recogidos.is_empty() => {
+                Some(Zona::Recogidos(&self.recogidos))
+            }
+            None => None,
         }
     }
+
+    /// Cuántas zonas tiene el Widget.
+    pub fn cuantas_zonas(&self) -> usize {
+        (0..).take_while(|&i| self.zona(i).is_some()).count()
+    }
+
+    /// Busca un Indicador por identidad, en la barra o entre los recogidos.
+    pub fn indicador(&self, id: &str) -> Option<&Indicador> {
+        self.lista_indicadores()
+            .iter()
+            .chain(&self.recogidos)
+            .find(|i| i.id == id)
+    }
+}
+
+/// Ajuste automático: si el Widget no `cabe`, lo compacta paso a paso hasta que quepa:
+/// 1. quita los porcentajes;
+/// 2. quita los Fijados desconectados;
+/// 3. quita el nombre de la Salida;
+/// 4. recoge los últimos Indicadores, de uno en uno, en la píldora «+N».
+///
+/// Cada paso se suma a los anteriores. Si ni recogiéndolos todos cabe, se queda así.
+pub fn ajustar(
+    mut modelo: ModeloWidget,
+    mut cabe: impl FnMut(&ModeloWidget) -> bool,
+) -> ModeloWidget {
+    if cabe(&modelo) {
+        return modelo;
+    }
+    let pasos: [fn(&mut ModeloWidget) -> bool; 3] = [
+        |m| !std::mem::replace(&mut m.vista.sin_porcentajes, true),
+        |m| match &mut m.indicadores {
+            ModeloIndicadores::Indicadores(lista) => {
+                let antes = lista.len();
+                lista.retain(|i| !i.atenuado);
+                let cambia = lista.len() != antes;
+                if lista.is_empty() {
+                    m.indicadores = ModeloIndicadores::Jarra;
+                }
+                cambia
+            }
+            ModeloIndicadores::Jarra => false,
+        },
+        |m| m.selector.is_some() && !std::mem::replace(&mut m.vista.sin_nombre_salida, true),
+    ];
+    for paso in pasos {
+        if paso(&mut modelo) && cabe(&modelo) {
+            return modelo;
+        }
+    }
+    while let ModeloIndicadores::Indicadores(lista) = &mut modelo.indicadores {
+        let ultimo = lista
+            .pop()
+            .expect("una lista de Indicadores nunca está vacía");
+        if lista.is_empty() {
+            modelo.indicadores = ModeloIndicadores::Jarra;
+        }
+        modelo.recogidos.insert(0, ultimo);
+        if cabe(&modelo) {
+            break;
+        }
+    }
+    modelo
 }
 
 /// Texto de la ficha de la jarra.
@@ -195,14 +324,20 @@ pub fn componer(
                 nivel,
                 tramo: Tramo::de(nivel),
                 atenuado: false,
+                cargando: l.cargando,
                 hace: None,
-                texto: format!("{} · {nivel}\u{202F}%", l.nombre),
+                texto: if l.cargando {
+                    format!("{} · {nivel}\u{202F}% · cargando", l.nombre)
+                } else {
+                    format!("{} · {nivel}\u{202F}%", l.nombre)
+                },
             }
         })
         .collect();
     let fijados_desconectados = preferencias
         .dispositivos
         .iter()
+        .filter(|_| !preferencias.fijados_desconectados_ocultos)
         .filter(|(id, r)| r.fijado && !r.oculto && !conectados.iter().any(|l| &l.id == *id));
     for (id, recuerdo) in fijados_desconectados {
         let Some(ultimo) = recuerdo.ultimo else {
@@ -217,6 +352,7 @@ pub fn componer(
             nivel,
             tramo: Tramo::de(nivel),
             atenuado: true,
+            cargando: false,
             texto: format!(
                 "{} · desconectado · {nivel}\u{202F}% {hace}",
                 recuerdo.nombre
@@ -283,10 +419,13 @@ pub fn aplicar(preferencias: &mut Preferencias, accion: &Accion, lecturas: &[Lec
             }
             _ => false,
         },
-        Accion::AlternarSelector => {
-            preferencias.selector_oculto = !preferencias.selector_oculto;
-            true
+        Accion::AlternarSelector => alternar(&mut preferencias.selector_oculto),
+        Accion::AlternarNombreSalida => alternar(&mut preferencias.nombre_salida_oculto),
+        Accion::AlternarPorcentajes => alternar(&mut preferencias.porcentajes_ocultos),
+        Accion::AlternarFijadosDesconectados => {
+            alternar(&mut preferencias.fijados_desconectados_ocultos)
         }
+        Accion::AlternarAjusteAutomatico => alternar(&mut preferencias.ajuste_automatico_apagado),
         Accion::MostrarSalida(id) => crate::selector::mostrar_salida(preferencias, id),
         // Ocultar una Salida necesita la instantánea de audio: ver `selector::ocultar_salida`.
         Accion::Refrescar
@@ -295,8 +434,15 @@ pub fn aplicar(preferencias: &mut Preferencias, accion: &Accion, lecturas: &[Lec
         | Accion::Volumen(_)
         | Accion::AlternarSilencio
         | Accion::ElegirSalida(_)
-        | Accion::OcultarSalida(_) => false,
+        | Accion::OcultarSalida(_)
+        | Accion::AbrirFicha(_) => false,
     }
+}
+
+/// Cambia una preferencia de sí/no; siempre hay que guardarla.
+fn alternar(valor: &mut bool) -> bool {
+    *valor = !*valor;
+    true
 }
 
 /// Recuerda el Nivel, el momento (`ahora`, segundos Unix), el nombre y el tipo de cada

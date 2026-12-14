@@ -43,6 +43,7 @@ fn raton(atenuado: bool) -> ModeloFicha {
         nivel: 92,
         tramo: Tramo::de(92),
         atenuado,
+        cargando: false,
         hace: atenuado.then(|| "hace 2 h".into()),
         texto: String::new(),
     };
@@ -53,10 +54,8 @@ fn raton(atenuado: bool) -> ModeloFicha {
         nivel: 92,
         conectado: true,
         dormido: false,
-        bateria: Some(DetalleBateria {
-            milivoltios: 3912,
-            cargando: false,
-        }),
+        cargando: false,
+        bateria: Some(DetalleBateria { milivoltios: 3912 }),
     };
     componer_ficha(&indicador, (!atenuado).then_some(&lectura), Some(&h), ahora)
 }

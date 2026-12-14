@@ -24,8 +24,8 @@ use windows::core::{Error, Result};
 use windows_numerics::Matrix3x2;
 
 use super::{
-    Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, color_relleno, punto, redondeado,
-    rgba, transformacion, transformacion_actual,
+    Carga, Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, color_relleno, punto,
+    redondeado, rgba, transformacion, transformacion_actual,
 };
 use crate::menu::{Elemento, IconoMenu, Menu};
 use crate::nucleo::{Indicador, TipoDispositivo};
@@ -40,6 +40,8 @@ pub enum Ficha<'a> {
     Jarra,
     /// "Salida de audio · <nombre>" y el Volumen, sobre el Selector.
     Selector(&'a ModeloSelector),
+    /// "No caben en la barra" y una fila por Dispositivo recogido en la píldora «+N».
+    Recogidos(&'a [Indicador]),
 }
 
 /// Rectángulo en píxeles dentro de una imagen.
@@ -99,6 +101,10 @@ const NOMBRE_FICHA: f32 = 12.0;
 const PILA_FICHA: f32 = 40.0;
 const NIVEL_FICHA: f32 = 18.0;
 const JARRA_FICHA: f32 = 16.0;
+/// Ficha de la píldora «+N»: su título, alto de cada fila y tamaño de su texto.
+pub const TITULO_RECOGIDOS: &str = "No caben en la barra";
+const ALTO_FILA_RECOGIDO: f32 = 24.0;
+const TEXTO_FILA_RECOGIDO: f32 = 12.5;
 const TEXTO_JARRA: f32 = 13.0;
 
 /// Menú.
@@ -109,6 +115,9 @@ const RELLENO_OPCION: f32 = 10.0;
 const ICONO_OPCION: f32 = 16.0;
 const SEPARACION_ICONO_OPCION: f32 = 10.0;
 const TEXTO_OPCION: f32 = 13.0;
+/// Título de un grupo de opciones: tamaño y hueco encima y debajo.
+const TEXTO_TITULO: f32 = 12.0;
+const TITULO: (f32, f32) = (6.0, 2.0);
 const FLECHA_SUBMENU: f32 = 14.0;
 const RADIO_OPCION: f32 = 6.0;
 /// Cabecera: relleno (arriba, lados, abajo), separaciones, Pila pequeña y Nivel.
@@ -217,6 +226,36 @@ fn trazados(icono: IconoMenu) -> &'static [&'static str] {
             "M7 14a6 6 0 0 0-3 6a6 6 0 0 0 6-3",
             "M14 9a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
         ],
+        IconoMenu::Opciones => &[
+            "M4 10a2 2 0 1 0 4 0a2 2 0 0 0-4 0",
+            "M6 4v4",
+            "M6 12v8",
+            "M10 16a2 2 0 1 0 4 0a2 2 0 0 0-4 0",
+            "M12 4v10",
+            "M12 18v2",
+            "M16 7a2 2 0 1 0 4 0a2 2 0 0 0-4 0",
+            "M18 4v1",
+            "M18 9v11",
+        ],
+        IconoMenu::Texto => &[
+            "M4 20h3",
+            "M14 20h7",
+            "M6.9 15h6.9",
+            "M10.2 6.3l5.8 13.7",
+            "M5 20l6-16h2l7 16",
+        ],
+        IconoMenu::Porcentaje => &[
+            "M16 17a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+            "M6 7a1 1 0 1 0 2 0a1 1 0 1 0-2 0",
+            "M6 18l12-12",
+        ],
+        IconoMenu::Ajuste => &[
+            "M4 12v-6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v6",
+            "M10 18h-7",
+            "M21 18h-7",
+            "M6 15l-3 3l3 3",
+            "M18 15l3 3l-3 3",
+        ],
         IconoMenu::Ninguno | IconoMenu::Dispositivo(_) | IconoMenu::Salida(_) => &[],
     }
 }
@@ -297,6 +336,7 @@ impl Pintor {
                         f32::from(indicador.nivel),
                         color_relleno(indicador.tramo, indicador.atenuado),
                         tema,
+                        Carga::quieta(indicador.cargando),
                     )?;
                     let x_nivel = x + ancho_pila + (8.0 * s).round();
                     escribir(rt, &nivel, x_nivel, y, alto_2, &texto);
@@ -308,6 +348,97 @@ impl Pintor {
                 })
             }
             Ficha::Selector(selector) => self.ficha_selector(selector, tema, escala),
+            Ficha::Recogidos(recogidos) => {
+                let px = |dip: f32| (dip * s).round();
+                let titulo = self.texto(
+                    TITULO_RECOGIDOS,
+                    NOMBRE_FICHA * s,
+                    DWRITE_FONT_WEIGHT_NORMAL,
+                )?;
+                let filas = recogidos
+                    .iter()
+                    .map(|i| {
+                        Ok((
+                            i,
+                            self.texto(
+                                &i.nombre,
+                                TEXTO_FILA_RECOGIDO * s,
+                                DWRITE_FONT_WEIGHT_NORMAL,
+                            )?,
+                            self.texto(
+                                &format!("{}\u{202F}%", i.nivel),
+                                TEXTO_FILA_RECOGIDO * s,
+                                DWRITE_FONT_WEIGHT_BOLD,
+                            )?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let icono = px(ICONO_FICHA);
+                let (ancho_pila, alto_pila) = medidas_pila(PILA_CABECERA, s);
+                let alto_fila = px(ALTO_FILA_RECOGIDO);
+                let hueco = px(8.0);
+                let ancho_nivel = filas
+                    .iter()
+                    .map(|(_, _, n)| n.ancho.ceil())
+                    .fold(0.0, f32::max);
+                let ancho_nombre = filas
+                    .iter()
+                    .map(|(_, n, _)| n.ancho.ceil())
+                    .fold(0.0, f32::max);
+                let ancho_filas =
+                    icono + hueco + ancho_nombre + 2.0 * hueco + ancho_pila + px(6.0) + ancho_nivel;
+                let contenido_x = borde + (izquierda * s).round();
+                let ancho = contenido_x
+                    + ancho_filas.max(titulo.ancho.ceil())
+                    + (derecha * s).round()
+                    + borde;
+                let y_titulo = borde + (arriba * s).round();
+                let alto_titulo = titulo.alto.round();
+                let y_filas = y_titulo + alto_titulo + px(SEPARACION_LINEAS_FICHA);
+                let alto = y_filas + alto_fila * filas.len() as f32 + (abajo * s).round() + borde;
+                self.superficie(ancho, alto, s, &colores, |rt, x0, y0| unsafe {
+                    let suave = rt.CreateSolidColorBrush(&colores.suave, None)?;
+                    let texto = rt.CreateSolidColorBrush(&colores.texto, None)?;
+                    let trazo = self.trazo_redondeado()?;
+                    let x = x0 + contenido_x;
+                    escribir(rt, &titulo, x, y0 + y_titulo, alto_titulo, &suave);
+                    let derecha_filas = x0 + ancho - borde - (derecha * s).round();
+                    for (n, (i, nombre, nivel)) in filas.iter().enumerate() {
+                        let y = y0 + y_filas + alto_fila * n as f32;
+                        let pincel = if i.atenuado { &suave } else { &texto };
+                        self.icono(
+                            rt,
+                            x,
+                            y + ((alto_fila - icono) / 2.0).round(),
+                            icono,
+                            i.tipo,
+                            pincel,
+                            &trazo,
+                        )?;
+                        escribir(rt, nombre, x + icono + hueco, y, alto_fila, pincel);
+                        let x_nivel = derecha_filas - ancho_nivel;
+                        escribir(
+                            rt,
+                            nivel,
+                            x_nivel + ancho_nivel - nivel.ancho.ceil(),
+                            y,
+                            alto_fila,
+                            pincel,
+                        );
+                        self.pila(
+                            rt,
+                            x_nivel - px(6.0) - ancho_pila,
+                            y + ((alto_fila - alto_pila) / 2.0).round(),
+                            ancho_pila / UNIDADES_PILA.0,
+                            f32::from(i.nivel),
+                            color_relleno(i.tramo, i.atenuado),
+                            tema,
+                            Carga::quieta(i.cargando),
+                        )?;
+                    }
+                    Ok(())
+                })
+            }
             Ficha::Jarra => {
                 let texto = self.texto(
                     crate::nucleo::TEXTO_JARRA,
@@ -376,6 +507,9 @@ impl Pintor {
                 Elemento::Opcion(o) => self
                     .texto(&o.texto, TEXTO_OPCION * s, DWRITE_FONT_WEIGHT_NORMAL)
                     .map(Some),
+                Elemento::Titulo(t) => self
+                    .texto(t, TEXTO_TITULO * s, DWRITE_FONT_WEIGHT_NORMAL)
+                    .map(Some),
                 Elemento::Separador => Ok(None),
             })
             .collect::<Result<Vec<_>>>()?;
@@ -397,7 +531,7 @@ impl Pintor {
             .iter()
             .map(|e| match e {
                 Elemento::Opcion(o) => self.derecha_opcion(o, s),
-                Elemento::Separador => Ok(Derecha::Nada),
+                Elemento::Separador | Elemento::Titulo(_) => Ok(Derecha::Nada),
             })
             .collect::<Result<Vec<_>>>()?;
         let (ancho_pila, alto_pila) = medidas_pila(PILA_CABECERA, s);
@@ -414,6 +548,9 @@ impl Pintor {
                     + t.ancho.ceil()
                     + derecha;
                 contenido = contenido.max(ancho);
+            }
+            if let (Elemento::Titulo(_), Some(t)) = (e, t) {
+                contenido = contenido.max(2.0 * px(RELLENO_OPCION) + t.ancho.ceil());
             }
         }
         if let Some((_, nombre, nivel)) = &cabecera {
@@ -443,8 +580,17 @@ impl Pintor {
             y += linea + px(HUECO_SEPARADOR);
         }
         let mut filas = Vec::with_capacity(menu.elementos.len());
-        for e in &menu.elementos {
+        // Títulos de grupo: arriba de su línea y alto.
+        let mut titulos = Vec::new();
+        for (e, t) in menu.elementos.iter().zip(&textos) {
             match e {
+                Elemento::Titulo(_) => {
+                    let alto =
+                        px(TITULO.0) + t.as_ref().map_or(0.0, |t| t.alto.round()) + px(TITULO.1);
+                    titulos.push((y + px(TITULO.0), alto - px(TITULO.0) - px(TITULO.1)));
+                    y += alto;
+                    filas.push(None);
+                }
                 Elemento::Opcion(_) => {
                     let alto = px(ALTO_OPCION);
                     filas.push(Some(y..y + alto));
@@ -498,6 +644,7 @@ impl Pintor {
                     f32::from(c.nivel),
                     color_relleno(c.tramo, c.atenuado),
                     tema,
+                    Carga::default(),
                 )?;
             }
 
@@ -545,6 +692,21 @@ impl Pintor {
                 );
             }
 
+            let mut titulo = titulos.iter();
+            for (e, t) in menu.elementos.iter().zip(&textos) {
+                if let (Elemento::Titulo(_), Some(t)) = (e, t)
+                    && let Some(&(arriba, alto)) = titulo.next()
+                {
+                    escribir(
+                        rt,
+                        t,
+                        izquierda + px(RELLENO_OPCION),
+                        y0 + arriba,
+                        alto,
+                        &suave,
+                    );
+                }
+            }
             for (i, (((e, fila), t), d)) in menu
                 .elementos
                 .iter()
@@ -608,15 +770,16 @@ impl Pintor {
         let Some(submenu) = &o.submenu else {
             return Ok(Derecha::Nada);
         };
+        // Un submenú que nunca está vacío (Opciones) solo lleva la flecha.
+        if o.vacia.is_empty() {
+            return Ok(Derecha::Flecha);
+        }
         let cuantas = submenu
             .elementos
             .iter()
             .filter(|e| matches!(e, Elemento::Opcion(_)))
             .count();
         if cuantas == 0 {
-            if o.vacia.is_empty() {
-                return Ok(Derecha::Nada);
-            }
             let texto = self.texto(o.vacia, TEXTO_OPCION * s, DWRITE_FONT_WEIGHT_NORMAL)?;
             return Ok(Derecha::Vacia(texto));
         }
@@ -646,6 +809,12 @@ impl Pintor {
             let suave = rt.CreateSolidColorBrush(&colores.suave, None)?;
             match d {
                 Derecha::Nada => {}
+                Derecha::Flecha => {
+                    let flecha = px(FLECHA_SUBMENU);
+                    let x = derecha - flecha;
+                    let y = arriba + ((alto - flecha) / 2.0).round();
+                    self.trazos(rt, &[FLECHA], x, y, flecha, TRAZO_FLECHA, &suave)?;
+                }
                 Derecha::Vacia(texto) => {
                     escribir(
                         rt,
@@ -977,6 +1146,8 @@ pub fn color_superficie(tema: Tema) -> [f32; 3] {
 /// Lo que va a la derecha de una opción del menú.
 enum Derecha {
     Nada,
+    /// Submenú sin contador: solo la flecha.
+    Flecha,
     /// Interruptor, de 0 (apagado) a 1 (encendido).
     Interruptor(f32),
     /// Submenú con opciones: cuántas hay (en una píldora) y la flecha.
@@ -991,6 +1162,7 @@ impl Derecha {
         let px = |dip: f32| (dip * s).round();
         match self {
             Derecha::Nada => 0.0,
+            Derecha::Flecha => px(FLECHA_SUBMENU),
             Derecha::Interruptor(_) => px(ANCHO_INTERRUPTOR),
             Derecha::Contador(n) => {
                 px(FLECHA_SUBMENU)

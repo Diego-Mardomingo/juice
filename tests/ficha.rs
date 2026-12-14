@@ -18,6 +18,7 @@ fn indicador(id: &str, nombre: &str, nivel: u8, atenuado: bool) -> Indicador {
         nivel,
         tramo: Tramo::de(nivel),
         atenuado,
+        cargando: false,
         hace: atenuado.then(|| "hace 2 h".into()),
         texto: String::new(),
     }
@@ -31,6 +32,7 @@ fn lectura(id: &str, nivel: u8, dormido: bool, bateria: Option<DetalleBateria>) 
         nivel,
         conectado: true,
         dormido,
+        cargando: false,
         bateria,
     }
 }
@@ -70,10 +72,7 @@ fn dato<'a>(f: &'a ModeloFicha, titulo: &str) -> (&'a str, &'a str) {
 fn un_raton_conectado_ensena_su_ritmo_lo_que_le_queda_y_su_ultima_carga() {
     let (h, ahora) = raton_en_uso();
     let id = "vxe:373B:1085";
-    let bateria = DetalleBateria {
-        milivoltios: 3912,
-        cargando: false,
-    };
+    let bateria = DetalleBateria { milivoltios: 3912 };
     let f = componer_ficha(
         &indicador(id, "Ratón VXE", 92, false),
         Some(&lectura(id, 92, false, Some(bateria))),
@@ -135,13 +134,13 @@ fn un_fijado_desconectado_dice_desde_cuando_y_lo_que_le_quedara() {
 fn un_raton_dormido_y_con_el_cable_lo_dice() {
     let (h, ahora) = raton_en_uso();
     let id = "vxe:373B:1085";
-    let bateria = DetalleBateria {
-        milivoltios: 4105,
-        cargando: true,
-    };
+    let bateria = DetalleBateria { milivoltios: 4105 };
     let f = componer_ficha(
         &indicador(id, "Ratón VXE", 92, false),
-        Some(&lectura(id, 92, true, Some(bateria))),
+        Some(&Lectura {
+            cargando: true,
+            ..lectura(id, 92, true, Some(bateria))
+        }),
         Some(&h),
         ahora + 5 * MIN,
     );

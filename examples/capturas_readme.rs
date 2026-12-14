@@ -43,6 +43,7 @@ fn indicador(
         nivel,
         tramo: Tramo::de(nivel),
         atenuado: hace.is_some(),
+        cargando: false,
         hace: hace.map(Into::into),
         texto,
     }
@@ -165,6 +166,7 @@ fn main() {
     let modelo = ModeloWidget {
         selector: componer_selector(Some(&audio(false)), &preferencias),
         indicadores: ModeloIndicadores::Indicadores(lista.clone()),
+        ..ModeloWidget::default()
     };
     for (escala, nombre) in [(1.0, "widget-1x"), (2.5, "widget-zoom")] {
         let d = pintor
@@ -192,6 +194,7 @@ fn main() {
             let modelo = ModeloWidget {
                 selector: componer_selector(Some(&audio(silenciado)), &preferencias),
                 indicadores: ModeloIndicadores::Indicadores(lista.clone()),
+                ..ModeloWidget::default()
             };
             let d = pintor
                 .dibujar_widget(&modelo, tema, ESCALA, alto, None)
@@ -207,6 +210,7 @@ fn main() {
         let jarra = ModeloWidget {
             selector: None,
             indicadores: ModeloIndicadores::Jarra,
+            ..ModeloWidget::default()
         };
         let d = pintor
             .dibujar_widget(&jarra, tema, ESCALA, alto, None)

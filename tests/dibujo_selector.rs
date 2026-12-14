@@ -76,6 +76,7 @@ fn raton() -> Indicador {
         nivel: 90,
         tramo: Tramo::Esmeralda,
         atenuado: false,
+        cargando: false,
         hace: None,
         texto: "Ratón VXE · 90 %".into(),
     }
@@ -85,6 +86,7 @@ fn con_indicador(selector: ModeloSelector) -> ModeloWidget {
     ModeloWidget {
         selector: Some(selector),
         indicadores: ModeloIndicadores::Indicadores(vec![raton()]),
+        ..ModeloWidget::default()
     }
 }
 
@@ -92,6 +94,7 @@ fn solo(selector: ModeloSelector) -> ModeloWidget {
     ModeloWidget {
         selector: Some(selector),
         indicadores: ModeloIndicadores::Jarra,
+        ..ModeloWidget::default()
     }
 }
 

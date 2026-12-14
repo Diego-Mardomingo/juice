@@ -101,7 +101,7 @@ pub fn componer_ficha(
         Some(l) if l.dormido => Conexion::Dormido,
         Some(_) => Conexion::Despierto,
     };
-    let cargando = lectura.and_then(|l| l.bateria).is_some_and(|b| b.cargando);
+    let cargando = lectura.is_some_and(|l| l.cargando);
 
     let estado = match conexion {
         Conexion::Despierto => match h.conectado_desde(ahora) {
@@ -200,7 +200,7 @@ pub fn componer_ficha(
         estado,
         restante,
         datos: vec![ritmo_dato, restante_dato, autonomia, ultima],
-        extra: lectura.and_then(|l| l.bateria).map(texto_bateria),
+        extra: lectura.and_then(|l| l.bateria.map(|b| texto_bateria(b, l.cargando))),
         dia: grafica(h, ahora, 24 * 3600),
         semana: grafica(h, ahora, 7 * 24 * 3600),
     }
@@ -258,9 +258,9 @@ fn midiendo(titulo: &'static str) -> Dato {
 }
 
 /// "3,91 V · sin cable" o "4,10 V · cargando".
-fn texto_bateria(b: DetalleBateria) -> String {
+fn texto_bateria(b: DetalleBateria, cargando: bool) -> String {
     let voltios = f32::from(b.milivoltios) / 1000.0;
-    let cable = if b.cargando { "cargando" } else { "sin cable" };
+    let cable = if cargando { "cargando" } else { "sin cable" };
     format!("{} V · {cable}", format!("{voltios:.2}").replace('.', ","))
 }
 

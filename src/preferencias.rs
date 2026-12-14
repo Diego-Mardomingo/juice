@@ -32,6 +32,14 @@ pub struct Preferencias {
     pub primer_arranque_hecho: bool,
     /// El usuario ha quitado el Selector de audio del Widget (por defecto se ve).
     pub selector_oculto: bool,
+    /// El Selector enseña solo el icono de la Salida, sin su nombre.
+    pub nombre_salida_oculto: bool,
+    /// Los Indicadores enseñan solo icono y Pila, sin el Nivel en número.
+    pub porcentajes_ocultos: bool,
+    /// Los Fijados desconectados no se pintan.
+    pub fijados_desconectados_ocultos: bool,
+    /// El Widget no se compacta solo cuando no cabe junto a las apps de la barra.
+    pub ajuste_automatico_apagado: bool,
     /// Salidas de audio que el usuario no quiere ver en el desplegable, por su
     /// identificador de Windows.
     pub salidas_ocultas: BTreeMap<String, SalidaOculta>,

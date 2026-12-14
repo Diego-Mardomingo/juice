@@ -27,6 +27,7 @@ fn sonoflow() -> Indicador {
         nivel: 80,
         tramo: Tramo::Esmeralda,
         atenuado: false,
+        cargando: false,
         hace: None,
         texto: "1MORE SonoFlow · 80 %".into(),
     }
@@ -365,6 +366,7 @@ fn sonoflow_atenuado() -> Indicador {
         nivel: 72,
         tramo: Tramo::Lima,
         atenuado: true,
+        cargando: false,
         hace: Some("hace 10 min".into()),
         texto: "1MORE SonoFlow · desconectado · 72 % hace 10 min".into(),
         ..sonoflow()
@@ -411,6 +413,7 @@ fn la_ficha_de_un_atenuado_lleva_la_pila_en_gris() {
     assert!(!colores_opacos(&ficha.imagen).contains(&LIMA));
     let normal = Indicador {
         atenuado: false,
+        cargando: false,
         hace: None,
         ..indicador.clone()
     };
@@ -447,4 +450,75 @@ fn instantaneas_del_fijado_atenuado() {
             );
         }
     }
+}
+
+// ---------- Submenús Opciones y Ocultos ----------
+
+/// El submenú de la opción `texto` del menú general.
+fn submenu_general(preferencias: &Preferencias, texto: &str) -> Menu {
+    menu_general(preferencias, true)
+        .elementos
+        .into_iter()
+        .find_map(|e| match e {
+            Elemento::Opcion(o) if o.texto == texto => o.submenu,
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("sin el submenú {texto}"))
+}
+
+/// Preferencias con un Dispositivo y una Salida ocultos y el nombre de la Salida quitado.
+fn con_ocultos() -> Preferencias {
+    let mut p = Preferencias {
+        nombre_salida_oculto: true,
+        ..Preferencias::default()
+    };
+    let recuerdo = p.dispositivos.entry("bt:1".into()).or_default();
+    recuerdo.nombre = "Pixel Buds A-Series".into();
+    recuerdo.tipo = juice::nucleo::TipoDispositivo::Cascos;
+    recuerdo.oculto = true;
+    p.salidas_ocultas.insert(
+        "{monitor}".into(),
+        juice::preferencias::SalidaOculta {
+            nombre: "MSI MAG 273Q".into(),
+            tipo: juice::selector::TipoSalida::Monitor,
+        },
+    );
+    p
+}
+
+#[test]
+fn los_titulos_de_grupo_no_son_filas_elegibles() {
+    let menu = submenu_general(&con_ocultos(), "Ocultos");
+    let d = pintor()
+        .dibujar_menu(&menu, None, Tema::Oscuro, 1.0)
+        .unwrap();
+    for (i, e) in menu.elementos.iter().enumerate() {
+        assert_eq!(
+            d.filas[i].is_some(),
+            matches!(e, Elemento::Opcion(_)),
+            "elemento {i}"
+        );
+    }
+    assert_eq!(menu.siguiente(None, juice::menu::Direccion::Abajo), Some(1));
+}
+
+#[test]
+fn instantaneas_de_los_submenus() {
+    let preferencias = con_ocultos();
+    for (texto, nombre) in [("Opciones", "opciones"), ("Ocultos", "ocultos")] {
+        let menu = submenu_general(&preferencias, texto);
+        for (tema, nombre_tema) in TEMAS {
+            let img = pintor()
+                .dibujar_menu(&menu, None, tema, 1.5)
+                .unwrap()
+                .imagen;
+            comprobar_instantanea(&format!("submenu-{nombre}-{nombre_tema}-150"), &img);
+        }
+    }
+    let menu = menu_general(&preferencias, true);
+    let img = pintor()
+        .dibujar_menu(&menu, None, Tema::Oscuro, 1.5)
+        .unwrap()
+        .imagen;
+    comprobar_instantanea("menu-general-oscuro-150", &img);
 }

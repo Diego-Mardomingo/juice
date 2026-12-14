@@ -7,15 +7,26 @@
 //! - M9 conectar y desconectar (atenuado).
 //! - M10 Indicadores que aparecen o se van (los que se van siguen pintándose un rato).
 //! - M11 Volumen, M12 silencio y M13 cambio de Salida en el Selector.
+//! - Compactar (Opciones o ajuste automático): los porcentajes y el nombre de la Salida se
+//!   recogen y se despliegan, el Selector entra y sale como un Indicador y la píldora «+N»
+//!   crece desde su centro (y da un saltito si cambia el número).
+//! - Carga: el rayo de la Pila entra y sale con un fundido de 200 ms y, mientras carga, un
+//!   brillo la recorre en [`BARRIDO`] cada [`PERIODO_BARRIDO`]. Entre pasada y pasada no se
+//!   pide ningún fotograma: [`MovimientoWidget::proximo_barrido`] dice cuándo despertar.
 
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::animacion::{Animado, Curva, duracion};
+use crate::animacion::{Animado, Curva, duracion, efectos_activos};
 use crate::dibujo::{
-    AspectoIndicador, AspectoSelector, AspectoWidget, AspectoZona, IndicadorQueSeVa,
+    AspectoIndicador, AspectoPildora, AspectoSelector, AspectoWidget, AspectoZona, Carga,
+    IndicadorQueSeVa,
 };
 use crate::nucleo::{Indicador, ModeloWidget, Tramo, Zona};
+use crate::selector::ModeloSelector;
+
+/// Lo que tarda en recogerse o desplegarse una parte del Widget al compactarlo.
+const MS_COMPACTAR: u64 = 260;
 
 /// Lo que se recuerda de un Indicador.
 #[derive(Debug, Clone)]
@@ -25,7 +36,17 @@ struct MovIndicador {
     tramo_desde: Option<Tramo>,
     atenuado: Animado,
     aparicion: Animado,
+    /// Opacidad del rayo y el brillo: 1 cargando, 0 no.
+    carga: Animado,
+    /// Desde cuándo carga: las pasadas del brillo cuentan desde aquí.
+    carga_desde: Instant,
 }
+
+/// Lo que tarda el brillo en cruzar la Pila.
+pub const BARRIDO: Duration = Duration::from_millis(1800);
+
+/// Cada cuánto empieza una pasada del brillo (la pasada y el descanso hasta la siguiente).
+pub const PERIODO_BARRIDO: Duration = Duration::from_millis(3200);
 
 impl MovIndicador {
     fn quieto(indicador: &Indicador) -> Self {
@@ -34,6 +55,8 @@ impl MovIndicador {
             tramo_desde: None,
             atenuado: Animado::quieto(atenuado(indicador)),
             aparicion: Animado::quieto(1.0),
+            carga: Animado::quieto(cargando(indicador)),
+            carga_desde: Instant::now(),
         }
     }
 
@@ -41,6 +64,32 @@ impl MovIndicador {
         self.nivel.en_marcha(ahora)
             || self.atenuado.en_marcha(ahora)
             || self.aparicion.en_marcha(ahora)
+            || self.carga.en_marcha(ahora)
+            || self.barrido(ahora).is_some()
+    }
+
+    /// Lo que ha pasado de la pasada actual del brillo, o `None` si no carga, si está
+    /// descansando entre pasadas o si Windows tiene las animaciones apagadas.
+    fn tiempo_de_pasada(&self, ahora: Instant) -> Option<Duration> {
+        if !efectos_activos() || (self.carga.destino() <= 0.0 && !self.carga.en_marcha(ahora)) {
+            return None;
+        }
+        let periodo = PERIODO_BARRIDO.as_nanos();
+        let pasado = ahora.saturating_duration_since(self.carga_desde).as_nanos() % periodo;
+        Some(Duration::from_nanos(pasado as u64))
+    }
+
+    /// Dónde va el brillo (0–1), si ahora pasa.
+    fn barrido(&self, ahora: Instant) -> Option<f32> {
+        let pasado = self.tiempo_de_pasada(ahora)?;
+        (pasado < BARRIDO)
+            .then(|| Curva::SuaveAmbos.aplicar(pasado.as_secs_f32() / BARRIDO.as_secs_f32()))
+    }
+
+    /// Cuánto falta para la siguiente pasada del brillo, si está descansando.
+    fn hasta_la_pasada(&self, ahora: Instant) -> Option<Duration> {
+        let pasado = self.tiempo_de_pasada(ahora)?;
+        (pasado >= BARRIDO).then(|| PERIODO_BARRIDO - pasado)
     }
 
     fn aspecto(&self, ahora: Instant) -> AspectoIndicador {
@@ -53,6 +102,10 @@ impl MovIndicador {
                 .map(|t| (t, self.nivel.progreso(ahora))),
             atenuado: self.atenuado.valor(ahora),
             aparicion: self.aparicion.valor(ahora),
+            carga: Carga {
+                opacidad: self.carga.valor(ahora),
+                barrido: self.barrido(ahora),
+            },
         }
     }
 
@@ -68,11 +121,27 @@ impl MovIndicador {
         }
         self.atenuado
             .ir_a(atenuado(indicador), ahora, duracion(300), Curva::SuaveAmbos);
+        let carga = cargando(indicador);
+        if carga != self.carga.destino() {
+            if carga > 0.0 {
+                // El brillo empieza a pasar en cuanto se enchufa.
+                self.carga_desde = ahora;
+                self.carga
+                    .ir_a(carga, ahora, duracion(200), Curva::SalidaSuave);
+            } else {
+                self.carga
+                    .ir_a(carga, ahora, duracion(200), Curva::EntradaSuave);
+            }
+        }
     }
 }
 
 fn atenuado(indicador: &Indicador) -> f32 {
     if indicador.atenuado { 1.0 } else { 0.0 }
+}
+
+fn cargando(indicador: &Indicador) -> f32 {
+    if indicador.cargando { 1.0 } else { 0.0 }
 }
 
 /// Un Indicador que ya no está y se está yendo.
@@ -88,6 +157,9 @@ struct Saliendo {
 #[derive(Debug, Clone)]
 struct MovSelector {
     id: String,
+    /// El último modelo: se sigue pintando mientras se va.
+    modelo: ModeloSelector,
+    aparicion: Animado,
     silenciado: bool,
     fraccion: Animado,
     silencio: Animado,
@@ -101,6 +173,17 @@ impl MovSelector {
             || self.silencio.en_marcha(ahora)
             || self.nombre.en_marcha(ahora)
             || self.rebote.en_marcha(ahora)
+            || self.aparicion.en_marcha(ahora)
+    }
+
+    fn aspecto(&self, ahora: Instant) -> AspectoSelector {
+        AspectoSelector {
+            fraccion: self.fraccion.valor(ahora),
+            silencio: self.silencio.valor(ahora),
+            nombre: self.nombre.valor(ahora),
+            rebote: self.rebote.valor(ahora),
+            aparicion: self.aparicion.valor(ahora),
+        }
     }
 }
 
@@ -120,6 +203,26 @@ pub struct MovimientoWidget {
     anteriores: Vec<Indicador>,
     saliendo: Vec<Saliendo>,
     selector: Option<MovSelector>,
+    /// Cuánto se ven los porcentajes y el nombre de la Salida (1 se ven).
+    porcentajes: Option<Animado>,
+    nombre_salida: Option<Animado>,
+    /// La píldora «+N»: aparición, último número y saltito al cambiarlo.
+    pildora: Option<Animado>,
+    pildora_cuantos: usize,
+    pildora_rebote: Option<Animado>,
+}
+
+/// Sigue una parte que se ve (1) o no (0); la primera vez, quieta.
+fn seguir_parte(parte: &mut Option<Animado>, se_ve: bool, ahora: Instant) {
+    let destino = if se_ve { 1.0 } else { 0.0 };
+    match parte {
+        Some(a) => a.ir_a(destino, ahora, duracion(MS_COMPACTAR), Curva::SuaveAmbos),
+        None => *parte = Some(Animado::quieto(destino)),
+    }
+}
+
+fn en_marcha(parte: &Option<Animado>, ahora: Instant) -> bool {
+    parte.as_ref().is_some_and(|a| a.en_marcha(ahora))
 }
 
 /// Qué zona del Widget está bajo el ratón, con un menú abierto o pulsada (índices de
@@ -137,12 +240,13 @@ fn clave_zona(modelo: &ModeloWidget, i: usize) -> Option<String> {
         Zona::Jarra => "jarra".into(),
         Zona::Selector(_) => "selector".into(),
         Zona::Indicador(indicador) => indicador.id.clone(),
+        Zona::Recogidos(_) => "recogidos".into(),
     })
 }
 
 /// Cuántas zonas tiene el modelo.
 fn cuantas_zonas(modelo: &ModeloWidget) -> usize {
-    (0..).take_while(|&i| modelo.zona(i).is_some()).count()
+    modelo.cuantas_zonas()
 }
 
 impl MovimientoWidget {
@@ -156,6 +260,7 @@ impl MovimientoWidget {
         self.seguir_zonas(modelo, raton, ahora);
         self.seguir_indicadores(modelo, ahora);
         self.seguir_selector(modelo, ahora);
+        self.seguir_compacto(modelo, ahora);
         self.ya_pintado = true;
     }
 
@@ -241,15 +346,62 @@ impl MovimientoWidget {
         self.anteriores = lista.to_vec();
     }
 
+    fn seguir_compacto(&mut self, modelo: &ModeloWidget, ahora: Instant) {
+        seguir_parte(&mut self.porcentajes, !modelo.vista.sin_porcentajes, ahora);
+        seguir_parte(
+            &mut self.nombre_salida,
+            !modelo.vista.sin_nombre_salida,
+            ahora,
+        );
+        let cuantos = modelo.recogidos.len();
+        let se_ve = self.pildora.as_ref().is_some_and(|p| p.valor(ahora) > 0.5);
+        if cuantos > 0 && cuantos != self.pildora_cuantos && self.pildora_cuantos > 0 && se_ve {
+            let mut rebote = Animado::quieto(0.85);
+            rebote.ir_a(1.0, ahora, duracion(180), Curva::SalidaSuave);
+            self.pildora_rebote = Some(rebote);
+        }
+        if cuantos > 0 {
+            self.pildora_cuantos = cuantos;
+        }
+        // Al mismo ritmo que los Indicadores que se recogen en ella (o que salen de ella):
+        // uno se convierte en la otra y el ancho va de un lado a otro sin hincharse.
+        match &mut self.pildora {
+            Some(p) if cuantos > 0 => p.ir_a(1.0, ahora, duracion(220), Curva::EntradaSuave),
+            Some(p) => p.ir_a(0.0, ahora, duracion(260), Curva::SalidaSuave),
+            None => {
+                let mut p = Animado::quieto(0.0);
+                if cuantos > 0 {
+                    if self.ya_pintado {
+                        p.ir_a(1.0, ahora, duracion(220), Curva::EntradaSuave);
+                    } else {
+                        p.saltar(1.0);
+                    }
+                }
+                self.pildora = Some(p);
+            }
+        }
+    }
+
     fn seguir_selector(&mut self, modelo: &ModeloWidget, ahora: Instant) {
         let Some(s) = &modelo.selector else {
-            self.selector = None;
+            // Se va como un Indicador; al acabar se olvida.
+            if let Some(m) = &mut self.selector {
+                m.aparicion
+                    .ir_a(0.0, ahora, duracion(220), Curva::EntradaSuave);
+                if !m.aparicion.en_marcha(ahora) {
+                    self.selector = None;
+                }
+            }
             return;
         };
         let silencio = if s.silenciado { 1.0 } else { 0.0 };
         let Some(m) = &mut self.selector else {
+            let mut aparicion = Animado::quieto(if self.ya_pintado { 0.0 } else { 1.0 });
+            aparicion.ir_a(1.0, ahora, duracion(MS_COMPACTAR), Curva::SalidaSuave);
             self.selector = Some(MovSelector {
                 id: s.id.clone(),
+                modelo: s.clone(),
+                aparicion,
                 silenciado: s.silenciado,
                 fraccion: Animado::quieto(s.fraccion()),
                 silencio: Animado::quieto(silencio),
@@ -258,6 +410,9 @@ impl MovimientoWidget {
             });
             return;
         };
+        m.modelo = s.clone();
+        m.aparicion
+            .ir_a(1.0, ahora, duracion(MS_COMPACTAR), Curva::SalidaSuave);
         if m.silenciado != s.silenciado {
             m.silenciado = s.silenciado;
             m.silencio
@@ -313,20 +468,35 @@ impl MovimientoWidget {
                 aspecto: s.mov.aspecto(ahora),
             })
             .collect();
-        let selector = modelo.selector.as_ref().map(|s| match &self.selector {
-            Some(m) => AspectoSelector {
-                fraccion: m.fraccion.valor(ahora),
-                silencio: m.silencio.valor(ahora),
-                nombre: m.nombre.valor(ahora),
-                rebote: m.rebote.valor(ahora),
+        let (selector, selector_fantasma) = match (&modelo.selector, &self.selector) {
+            (Some(_), Some(m)) => (Some(m.aspecto(ahora)), None),
+            (Some(s), None) => (Some(AspectoSelector::de(s)), None),
+            (None, Some(m)) if m.aparicion.valor(ahora) > 0.0 => {
+                (Some(m.aspecto(ahora)), Some(m.modelo.clone()))
+            }
+            (None, _) => (None, None),
+        };
+        let parte = |a: &Option<Animado>, quitada: bool| {
+            a.as_ref()
+                .map_or(if quitada { 0.0 } else { 1.0 }, |a| a.valor(ahora))
+        };
+        let pildora = self.pildora.as_ref().map(|p| AspectoPildora {
+            aparicion: p.valor(ahora),
+            cuantos: match modelo.recogidos.len() {
+                0 => self.pildora_cuantos,
+                n => n,
             },
-            None => AspectoSelector::de(s),
+            rebote: self.pildora_rebote.as_ref().map_or(1.0, |r| r.valor(ahora)),
         });
         AspectoWidget {
             zonas,
             indicadores,
             fantasmas,
             selector,
+            selector_fantasma,
+            porcentajes: parte(&self.porcentajes, modelo.vista.sin_porcentajes),
+            nombre_salida: parte(&self.nombre_salida, modelo.vista.sin_nombre_salida),
+            pildora,
         }
     }
 
@@ -338,6 +508,20 @@ impl MovimientoWidget {
             || self.indicadores.values().any(|m| m.en_marcha(ahora))
             || self.saliendo.iter().any(|s| s.mov.en_marcha(ahora))
             || self.selector.as_ref().is_some_and(|s| s.en_marcha(ahora))
+            || en_marcha(&self.porcentajes, ahora)
+            || en_marcha(&self.nombre_salida, ahora)
+            || en_marcha(&self.pildora, ahora)
+            || en_marcha(&self.pildora_rebote, ahora)
+    }
+
+    /// Cuánto falta para que el brillo vuelva a pasar por la Pila de algún Indicador que
+    /// carga, si todos están descansando. Mientras pasa, [`Self::en_marcha`] ya pide
+    /// fotogramas.
+    pub fn proximo_barrido(&self, ahora: Instant) -> Option<Duration> {
+        self.indicadores
+            .values()
+            .filter_map(|m| m.hasta_la_pasada(ahora))
+            .min()
     }
 
     /// Olvida los Indicadores que ya acabaron de irse.

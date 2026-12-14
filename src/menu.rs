@@ -33,6 +33,16 @@ pub enum Accion {
     Ocultar(String),
     /// Volver a mostrar el Dispositivo Oculto con esta identidad.
     Mostrar(String),
+    /// Enseñar u ocultar el nombre de la Salida en el Selector.
+    AlternarNombreSalida,
+    /// Enseñar u ocultar el Nivel en número de los Indicadores.
+    AlternarPorcentajes,
+    /// Enseñar u ocultar los Fijados desconectados (atenuados).
+    AlternarFijadosDesconectados,
+    /// Encender o apagar el ajuste automático (compactar el Widget si no cabe).
+    AlternarAjusteAutomatico,
+    /// Abrir la Ficha del Dispositivo con esta identidad (uno de los recogidos en «+N»).
+    AbrirFicha(String),
 }
 
 /// Icono fino de trazo que acompaña a una opción.
@@ -54,6 +64,14 @@ pub enum IconoMenu {
     Altavoz,
     /// Cohete (iniciar con Windows).
     Cohete,
+    /// Deslizadores (Opciones).
+    Opciones,
+    /// Letra (nombre de la Salida).
+    Texto,
+    /// Signo de porcentaje.
+    Porcentaje,
+    /// Flechas que encajan en un hueco (ajuste automático).
+    Ajuste,
     /// El icono del tipo de Dispositivo (el de su Indicador).
     Dispositivo(TipoDispositivo),
     /// El icono del tipo de Salida de audio.
@@ -99,6 +117,8 @@ impl Opcion {
 pub enum Elemento {
     Opcion(Opcion),
     Separador,
+    /// Título de un grupo de opciones, pequeño y atenuado; no se puede elegir.
+    Titulo(String),
 }
 
 /// Cabecera del menú de un Indicador: el Dispositivo y su Nivel.
@@ -118,11 +138,34 @@ pub struct Menu {
     pub elementos: Vec<Elemento>,
 }
 
-/// Menú general de juice. `inicio_activo` dice si juice se inicia con Windows (el
-/// interruptor de su opción). El submenú "Dispositivos ocultos" lista los Ocultos de las
-/// `preferencias`; sin ninguno, está deshabilitado.
-pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
-    let ocultos: Vec<Elemento> = preferencias
+/// Una opción con interruptor (no cierra el menú al elegirla).
+fn interruptor(texto: &str, icono: IconoMenu, accion: Accion, encendido: bool) -> Elemento {
+    Elemento::Opcion(Opcion {
+        interruptor: Some(encendido),
+        ..Opcion::nueva(texto, icono, accion)
+    })
+}
+
+/// Una opción que abre `submenu`. `vacia` es lo que se lee a la derecha si no tiene
+/// opciones ("Ninguno"); con `vacia`, si las tiene, se ve cuántas.
+fn con_submenu(texto: &str, icono: IconoMenu, vacia: &'static str, submenu: Menu) -> Elemento {
+    let tiene = submenu
+        .elementos
+        .iter()
+        .any(|e| matches!(e, Elemento::Opcion(_)));
+    Elemento::Opcion(Opcion {
+        accion: None,
+        vacia,
+        habilitada: tiene,
+        submenu: Some(submenu),
+        ..Opcion::nueva(texto, icono, Accion::Refrescar)
+    })
+}
+
+/// Submenú "Ocultos": los Dispositivos Ocultos y las Salidas ocultas, cada grupo con su
+/// título y por nombre. Elegir uno lo vuelve a mostrar.
+fn submenu_ocultos(preferencias: &Preferencias) -> Menu {
+    let dispositivos: Vec<Elemento> = preferencias
         .ocultos()
         .into_iter()
         .map(|(id, recuerdo)| {
@@ -135,7 +178,7 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
         .collect();
     let mut salidas: Vec<_> = preferencias.salidas_ocultas.iter().collect();
     salidas.sort_by_cached_key(|(id, s)| (s.nombre.to_lowercase(), id.to_string()));
-    let salidas_ocultas: Vec<Elemento> = salidas
+    let salidas: Vec<Elemento> = salidas
         .into_iter()
         .map(|(id, s)| {
             Elemento::Opcion(Opcion::nueva(
@@ -145,6 +188,75 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
             ))
         })
         .collect();
+    let mut elementos = Vec::new();
+    if !dispositivos.is_empty() {
+        elementos.push(Elemento::Titulo("Dispositivos".into()));
+        elementos.extend(dispositivos);
+    }
+    if !salidas.is_empty() {
+        if !elementos.is_empty() {
+            elementos.push(Elemento::Separador);
+        }
+        elementos.push(Elemento::Titulo("Salidas de audio".into()));
+        elementos.extend(salidas);
+    }
+    Menu {
+        cabecera: None,
+        elementos,
+    }
+}
+
+/// Submenú "Opciones": cómo se ve el Widget en la barra e iniciar con Windows.
+fn submenu_opciones(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
+    Menu {
+        cabecera: None,
+        elementos: vec![
+            Elemento::Titulo("En la barra".into()),
+            interruptor(
+                "Salida de audio",
+                IconoMenu::Altavoz,
+                Accion::AlternarSelector,
+                !preferencias.selector_oculto,
+            ),
+            interruptor(
+                "Nombre de la salida",
+                IconoMenu::Texto,
+                Accion::AlternarNombreSalida,
+                !preferencias.nombre_salida_oculto,
+            ),
+            interruptor(
+                "Porcentajes",
+                IconoMenu::Porcentaje,
+                Accion::AlternarPorcentajes,
+                !preferencias.porcentajes_ocultos,
+            ),
+            interruptor(
+                "Fijados desconectados",
+                IconoMenu::Fijar,
+                Accion::AlternarFijadosDesconectados,
+                !preferencias.fijados_desconectados_ocultos,
+            ),
+            interruptor(
+                "Ajuste automático",
+                IconoMenu::Ajuste,
+                Accion::AlternarAjusteAutomatico,
+                !preferencias.ajuste_automatico_apagado,
+            ),
+            Elemento::Separador,
+            interruptor(
+                "Iniciar con Windows",
+                IconoMenu::Cohete,
+                Accion::AlternarInicio,
+                inicio_activo,
+            ),
+        ],
+    }
+}
+
+/// Menú general de juice, la parte común de todos los menús: Refrescar, Ocultos ▸,
+/// Opciones ▸ y Salir. `inicio_activo` dice si juice se inicia con Windows (el interruptor
+/// de su opción). Sin nada oculto, "Ocultos" está deshabilitado.
+pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
     Menu {
         cabecera: None,
         elementos: vec![
@@ -153,55 +265,72 @@ pub fn menu_general(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                 IconoMenu::Refrescar,
                 Accion::Refrescar,
             )),
-            Elemento::Opcion(Opcion {
-                texto: "Dispositivos ocultos".into(),
-                icono: IconoMenu::Ojo,
-                accion: None,
-                marcada: false,
-                interruptor: None,
-                vacia: "Ninguno",
-                habilitada: !ocultos.is_empty(),
-                submenu: Some(Menu {
-                    cabecera: None,
-                    elementos: ocultos,
-                }),
-            }),
-            Elemento::Opcion(Opcion {
-                texto: "Salidas ocultas".into(),
-                icono: IconoMenu::Ojo,
-                accion: None,
-                marcada: false,
-                interruptor: None,
-                vacia: "Ninguna",
-                habilitada: !salidas_ocultas.is_empty(),
-                submenu: Some(Menu {
-                    cabecera: None,
-                    elementos: salidas_ocultas,
-                }),
-            }),
-            Elemento::Opcion(Opcion {
-                interruptor: Some(!preferencias.selector_oculto),
-                ..Opcion::nueva(
-                    "Salida de audio",
-                    IconoMenu::Altavoz,
-                    Accion::AlternarSelector,
-                )
-            }),
-            Elemento::Opcion(Opcion {
-                interruptor: Some(inicio_activo),
-                ..Opcion::nueva(
-                    "Iniciar con Windows",
-                    IconoMenu::Cohete,
-                    Accion::AlternarInicio,
-                )
-            }),
+            con_submenu(
+                "Ocultos",
+                IconoMenu::Ojo,
+                "Ninguno",
+                submenu_ocultos(preferencias),
+            ),
+            con_submenu(
+                "Opciones",
+                IconoMenu::Opciones,
+                "",
+                submenu_opciones(preferencias, inicio_activo),
+            ),
             Elemento::Separador,
             Elemento::Opcion(Opcion::nueva("Salir", IconoMenu::Salir, Accion::Salir)),
         ],
     }
 }
 
-/// Sentido de las flechas del teclado.
+/// `propias` delante del menú general, separadas por una línea.
+fn con_general(
+    cabecera: Option<Cabecera>,
+    propias: Vec<Elemento>,
+    preferencias: &Preferencias,
+    inicio_activo: bool,
+) -> Menu {
+    let mut elementos = propias;
+    elementos.push(Elemento::Separador);
+    elementos.extend(menu_general(preferencias, inicio_activo).elementos);
+    Menu {
+        cabecera,
+        elementos,
+    }
+}
+
+/// Menú del Selector de audio: quitarlo de la barra y el menú general.
+pub fn menu_de_selector(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
+    con_general(
+        None,
+        vec![Elemento::Opcion(Opcion::nueva(
+            "Ocultar la salida de audio",
+            IconoMenu::Ocultar,
+            Accion::AlternarSelector,
+        ))],
+        preferencias,
+        inicio_activo,
+    )
+}
+
+/// Menú de la píldora «+N»: los Dispositivos que no caben en la barra (elegir uno abre su
+/// Ficha) y el menú general.
+pub fn menu_de_recogidos(
+    recogidos: &[Indicador],
+    preferencias: &Preferencias,
+    inicio_activo: bool,
+) -> Menu {
+    let mut propias = vec![Elemento::Titulo("No caben en la barra".into())];
+    propias.extend(recogidos.iter().map(|i| {
+        Elemento::Opcion(Opcion::nueva(
+            &format!("{} · {}\u{202F}%", i.nombre, i.nivel),
+            IconoMenu::Dispositivo(i.tipo),
+            Accion::AbrirFicha(i.id.clone()),
+        ))
+    }));
+    con_general(None, propias, preferencias, inicio_activo)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Direccion {
     Arriba,
@@ -260,7 +389,6 @@ pub fn menu_de_indicador(
     preferencias: &Preferencias,
     inicio_activo: bool,
 ) -> Menu {
-    let general = menu_general(preferencias, inicio_activo);
     let fijar = if preferencias.es_fijado(&indicador.id) {
         Opcion::nueva(
             "No fijar",
@@ -274,18 +402,17 @@ pub fn menu_de_indicador(
             Accion::Fijar(indicador.id.clone()),
         )
     };
-    let mut elementos = vec![
-        Elemento::Opcion(fijar),
-        Elemento::Opcion(Opcion::nueva(
-            "Ocultar",
-            IconoMenu::Ocultar,
-            Accion::Ocultar(indicador.id.clone()),
-        )),
-        Elemento::Separador,
-    ];
-    elementos.extend(general.elementos);
-    Menu {
-        cabecera: Some(Cabecera::de(indicador)),
-        elementos,
-    }
+    con_general(
+        Some(Cabecera::de(indicador)),
+        vec![
+            Elemento::Opcion(fijar),
+            Elemento::Opcion(Opcion::nueva(
+                "Ocultar",
+                IconoMenu::Ocultar,
+                Accion::Ocultar(indicador.id.clone()),
+            )),
+        ],
+        preferencias,
+        inicio_activo,
+    )
 }
