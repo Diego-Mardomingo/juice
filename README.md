@@ -104,6 +104,8 @@ De izquierda a derecha:
 | 🎧 **Cascos Bluetooth** (1MORE SonoFlow y cualquiera que dé su batería a Windows) | La misma batería que enseña Configuración de Windows. Aparecen solos al conectarlos. |
 | 🖱️ **Ratón VXE** (receptor `373B:1085`) | Habla directamente con el receptor USB, con el protocolo del ratón. Si el ratón está apagado, desaparece. |
 | 🎧 **JBL Quantum 360** (receptor USB `0ECB:2115`) | Lee el receptor sin escribir nada, así que convive con QuantumENGINE abierto. |
+| 🎮 **Mando de Xbox** (y cualquier mando, ratón o teclado Bluetooth LE que dé su batería a Windows) | La misma batería que enseña Configuración de Windows. Aparece solo al encenderlo. |
+| 🎮 **Mando de PS4** (DualShock 4, por cable, Bluetooth o el adaptador de Sony) | Lee los informes que el mando manda sin parar, y sabe si está cargando. Por Bluetooth le pide los informes completos, como hace Steam. |
 | 🔊 **Salidas de audio** | Todas las de Windows: cascos, altavoces, monitores… con su volumen y silencio en vivo. |
 
 ¿Tienes otro dispositivo que no aparece? [Abre una petición](https://github.com/Diego-Mardomingo/juice/issues/new/choose) contando cuál es.
@@ -125,15 +127,19 @@ Queda en el menú Inicio y en **Configuración ▸ Aplicaciones ▸ Aplicaciones
 | Sobre… | Acción | Qué pasa |
 |---|---|---|
 | un dispositivo | pasar el ratón | Ficha con nombre y nivel |
-| un dispositivo | clic izquierdo o derecho | Menú: *Fijar*, *Ocultar*, *Refrescar ahora*, *Iniciar con Windows*, *Salir*… |
+| un dispositivo | clic izquierdo | Ficha con su historial de nivel |
+| un dispositivo | clic derecho | Menú: *Fijar*, *Ocultar*, *Refrescar ahora*, *Ocultos*, *Opciones*, *Salir* |
 | la salida de audio | clic izquierdo | Desplegable con el volumen y todas las salidas |
 | la salida de audio | rueda del ratón | Volumen ±2 |
 | la salida de audio | clic central | Silenciar o quitar el silencio |
-| la salida de audio | clic derecho | Menú general |
+| la salida de audio | clic derecho | Menú: *Ocultar la salida de audio* y lo general |
+| la píldora «+N» | pasar el ratón o clic | Los dispositivos que no caben en la barra |
 
 - **Fijar** un dispositivo lo mantiene visible (atenuado, con su último nivel) cuando lo apagas.
-- **Ocultar** lo quita de la barra para siempre; se recupera en *Dispositivos ocultos*.
+- **Ocultar** lo quita de la barra para siempre; se recupera en *Ocultos*, junto a las salidas de audio ocultas.
 - Las salidas de audio que no usas se ocultan desde el desplegable con el ojo de cada fila.
+- En **Opciones** eliges qué se ve en la barra (la salida de audio, su nombre, los porcentajes y los fijados desconectados) y si juice se inicia con Windows.
+- Con el **ajuste automático** (encendido de serie), si el widget no cabe junto a las apps de la barra se compacta solo: primero quita los porcentajes, después los fijados desconectados, después el nombre de la salida y, si aún no cabe, recoge los últimos dispositivos en una píldora «+N». Cuando vuelve a haber sitio, lo devuelve todo.
 
 ## Privacidad
 

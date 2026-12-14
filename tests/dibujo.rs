@@ -92,6 +92,7 @@ fn indicador(tipo: TipoDispositivo, nivel: u8, tramo: Tramo) -> Indicador {
         nivel,
         tramo,
         atenuado: false,
+        cargando: false,
         hace: None,
         texto: format!("Prueba · {nivel} %"),
     }
@@ -306,6 +307,73 @@ fn instantaneas_de_los_indicadores() {
         for (escala, nombre_escala) in [(1.0, "100"), (1.25, "125"), (1.5, "150")] {
             let img = dibujar(&modelo, tema, escala);
             comprobar_instantanea(&format!("indicadores-{nombre_tema}-{nombre_escala}"), &img);
+        }
+    }
+}
+
+/// Un ratón que carga (al 72 %) y un mando al lado, con el brillo en `barrido`.
+fn dibujar_cargando(tema: Tema, escala: f32, barrido: Option<f32>) -> Imagen {
+    use juice::dibujo::{AspectoWidget, Carga};
+    use juice::nucleo::ModeloWidget;
+    let raton = Indicador {
+        cargando: true,
+        ..indicador(TipoDispositivo::Raton, 72, Tramo::Lima)
+    };
+    let mando = indicador(TipoDispositivo::Mando, 74, Tramo::Lima);
+    let modelo = ModeloWidget {
+        selector: None,
+        indicadores: ModeloIndicadores::Indicadores(vec![raton, mando]),
+        ..ModeloWidget::default()
+    };
+    let mut aspecto = AspectoWidget::en_reposo(&modelo, None);
+    aspecto.indicadores[0].carga = Carga {
+        opacidad: 1.0,
+        barrido,
+    };
+    let pintor = Pintor::nuevo().expect("crear el Pintor");
+    let alto = (ALTO_BARRA_DIP * escala).round() as u32;
+    pintor
+        .dibujar_widget_con(&modelo, &aspecto, tema, escala, alto)
+        .expect("dibujar")
+        .imagen
+}
+
+#[test]
+fn un_dispositivo_que_carga_lleva_el_rayo_en_la_pila() {
+    let normal = dibujar(
+        &indicadores(&[(TipoDispositivo::Raton, 72, Tramo::Lima)]),
+        Tema::Oscuro,
+        1.0,
+    );
+    let raton = Indicador {
+        cargando: true,
+        ..indicador(TipoDispositivo::Raton, 72, Tramo::Lima)
+    };
+    let cargando = dibujar(
+        &ModeloIndicadores::Indicadores(vec![raton]),
+        Tema::Oscuro,
+        1.0,
+    );
+    // Mismo sitio (el rayo va dentro de la Pila), distinto dibujo.
+    assert_eq!((normal.ancho, normal.alto), (cargando.ancho, cargando.alto));
+    assert_ne!(normal.pixeles, cargando.pixeles);
+}
+
+#[test]
+fn el_brillo_se_mueve_por_el_relleno() {
+    let entrando = dibujar_cargando(Tema::Oscuro, 1.0, Some(0.3));
+    let saliendo = dibujar_cargando(Tema::Oscuro, 1.0, Some(0.6));
+    let quieto = dibujar_cargando(Tema::Oscuro, 1.0, None);
+    assert_ne!(entrando.pixeles, saliendo.pixeles);
+    assert_ne!(entrando.pixeles, quieto.pixeles);
+}
+
+#[test]
+fn instantaneas_de_un_dispositivo_cargando() {
+    for (tema, nombre_tema) in [(Tema::Claro, "claro"), (Tema::Oscuro, "oscuro")] {
+        for (escala, nombre_escala) in [(1.0, "100"), (1.5, "150")] {
+            let img = dibujar_cargando(tema, escala, Some(0.45));
+            comprobar_instantanea(&format!("cargando-{nombre_tema}-{nombre_escala}"), &img);
         }
     }
 }

@@ -130,7 +130,7 @@ const OJO_TACHADO: &[&str] = &[
 
 /// El Selector colocado en la fila del Widget (px).
 pub(super) struct SelectorColocado<'a> {
-    modelo: &'a ModeloSelector,
+    pub(super) modelo: &'a ModeloSelector,
     /// Primera y última columna con dibujo (para el resalte y la separación).
     pub(super) inicio: f32,
     pub(super) fin: f32,
@@ -141,6 +141,9 @@ pub(super) struct SelectorColocado<'a> {
     /// Columnas que ocupa el nombre y si se ha cortado (entonces se desvanece).
     nombre_caja: (f32, f32),
     nombre_cortado: bool,
+    /// Cuánto se ve el nombre (0–1): sin él solo quedan la flecha, el icono y la línea
+    /// debajo del icono.
+    con_nombre: f32,
     linea: D2D_RECT_F,
 }
 
@@ -152,6 +155,7 @@ impl Pintor {
         x: f32,
         centro: f32,
         s: f32,
+        con_nombre: f32,
     ) -> Result<SelectorColocado<'a>> {
         let px = |dip: f32| (dip * s).round();
         let lado_flecha = px(LADO_FLECHA);
@@ -175,18 +179,31 @@ impl Pintor {
         let nombre_cortado = nombre.tinta_ancho > maximo;
         let ancho_nombre = nombre.tinta_ancho.round().clamp(1.0, maximo);
         let y_linea = (arriba + referencia.tinta_alto + separacion).round();
+        // Sin nombre, el icono va encima de la línea, que mide lo que él. Entre medias
+        // (al quitarlo o ponerlo) todo se desliza de una forma a la otra.
+        let f = con_nombre.clamp(0.0, 1.0);
+        let mezcla = |sin: f32, con: f32| sin + (con - sin) * f;
+        let bloque = lado_icono + separacion + alto_linea;
+        let icono_y_sin = (centro - bloque / 2.0).round();
+        let y_linea_sin = icono_y_sin + lado_icono + separacion;
+        let icono_y = mezcla(icono_y_sin, (centro - lado_icono / 2.0).round()).round();
+        let y_linea = mezcla(y_linea_sin, y_linea).round();
         let linea = D2D_RECT_F {
-            left: nombre_x,
+            left: mezcla(icono_x, nombre_x).round(),
             top: y_linea,
-            right: nombre_x + ancho_nombre,
+            right: mezcla(icono_x + lado_icono, nombre_x + ancho_nombre).round(),
             bottom: y_linea + alto_linea,
         };
+        let fin = mezcla(icono_x + lado_icono, nombre_x + ancho_nombre);
+        let nombre_cortado = nombre_cortado || f < 1.0;
+        let ancho_nombre = (ancho_nombre * f).max(1.0);
         Ok(SelectorColocado {
             modelo,
             inicio: x,
-            fin: nombre_x + ancho_nombre,
+            fin,
+            con_nombre: f,
             flecha: (x, (centro - lado_flecha / 2.0).round(), lado_flecha),
-            icono: (icono_x, (centro - lado_icono / 2.0).round(), lado_icono),
+            icono: (icono_x, icono_y, lado_icono),
             nombre,
             nombre_origen,
             nombre_caja: (nombre_x, nombre_x + ancho_nombre),
@@ -236,69 +253,73 @@ impl Pintor {
             }
             self.icono_salida(rt, x, y, lado, s.modelo.tipo, &texto, TRAZO_ICONO)?;
             rt.SetTransform(&base);
-            // Nombre recién cambiado (M13): entra con un fundido subiendo 3 px.
-            let entrada = aspecto.nombre.clamp(0.0, 1.0);
-            let capa_nombre = if entrada < 0.999 {
-                let capa = rt.CreateLayer(None)?;
-                rt.PushLayer(&parametros_capa(entrada), &capa);
-                rt.SetTransform(
-                    &(Matrix3x2::translation(0.0, (3.0 * escala * (1.0 - entrada)).round()) * base),
-                );
-                Some(capa)
-            } else {
-                None
-            };
-            let desvanecido = if s.nombre_cortado {
-                let (desde, hasta) = s.nombre_caja;
-                let paradas = [
-                    D2D1_GRADIENT_STOP {
-                        position: INICIO_DESVANECIDO,
-                        color: rgba(0x000000, 1.0),
-                    },
-                    D2D1_GRADIENT_STOP {
-                        position: 1.0,
-                        color: rgba(0x000000, 0.0),
-                    },
-                ];
-                let coleccion = rt.CreateGradientStopCollection(
-                    &paradas,
-                    D2D1_GAMMA_2_2,
-                    D2D1_EXTEND_MODE_CLAMP,
-                )?;
-                let degradado = rt.CreateLinearGradientBrush(
-                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
-                        startPoint: punto(desde, 0.0),
-                        endPoint: punto(hasta, 0.0),
-                    },
-                    None,
-                    &coleccion,
-                )?;
-                let mut parametros = parametros_capa(1.0);
-                parametros.contentBounds = D2D_RECT_F {
-                    left: desde,
-                    top: f32::MIN,
-                    right: hasta,
-                    bottom: f32::MAX,
+            if s.con_nombre > 0.0 {
+                // Nombre recién cambiado (M13): entra con un fundido subiendo 3 px. Al
+                // quitarlo o ponerlo se funde con lo que ocupa.
+                let entrada = aspecto.nombre.clamp(0.0, 1.0) * s.con_nombre;
+                let capa_nombre = if entrada < 0.999 {
+                    let capa = rt.CreateLayer(None)?;
+                    rt.PushLayer(&parametros_capa(entrada), &capa);
+                    rt.SetTransform(
+                        &(Matrix3x2::translation(0.0, (3.0 * escala * (1.0 - entrada)).round())
+                            * base),
+                    );
+                    Some(capa)
+                } else {
+                    None
                 };
-                parametros.opacityBrush = std::mem::ManuallyDrop::new(Some(degradado.cast()?));
-                let capa = rt.CreateLayer(None)?;
-                rt.PushLayer(&parametros, &capa);
-                Some(capa)
-            } else {
-                None
-            };
-            rt.DrawTextLayout(
-                s.nombre_origen,
-                &s.nombre.layout,
-                &texto,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-            );
-            if desvanecido.is_some() {
-                rt.PopLayer();
-            }
-            if capa_nombre.is_some() {
-                rt.SetTransform(&base);
-                rt.PopLayer();
+                let desvanecido = if s.nombre_cortado {
+                    let (desde, hasta) = s.nombre_caja;
+                    let paradas = [
+                        D2D1_GRADIENT_STOP {
+                            position: INICIO_DESVANECIDO,
+                            color: rgba(0x000000, 1.0),
+                        },
+                        D2D1_GRADIENT_STOP {
+                            position: 1.0,
+                            color: rgba(0x000000, 0.0),
+                        },
+                    ];
+                    let coleccion = rt.CreateGradientStopCollection(
+                        &paradas,
+                        D2D1_GAMMA_2_2,
+                        D2D1_EXTEND_MODE_CLAMP,
+                    )?;
+                    let degradado = rt.CreateLinearGradientBrush(
+                        &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES {
+                            startPoint: punto(desde, 0.0),
+                            endPoint: punto(hasta, 0.0),
+                        },
+                        None,
+                        &coleccion,
+                    )?;
+                    let mut parametros = parametros_capa(1.0);
+                    parametros.contentBounds = D2D_RECT_F {
+                        left: desde,
+                        top: f32::MIN,
+                        right: hasta,
+                        bottom: f32::MAX,
+                    };
+                    parametros.opacityBrush = std::mem::ManuallyDrop::new(Some(degradado.cast()?));
+                    let capa = rt.CreateLayer(None)?;
+                    rt.PushLayer(&parametros, &capa);
+                    Some(capa)
+                } else {
+                    None
+                };
+                rt.DrawTextLayout(
+                    s.nombre_origen,
+                    &s.nombre.layout,
+                    &texto,
+                    D2D1_DRAW_TEXT_OPTIONS_NONE,
+                );
+                if desvanecido.is_some() {
+                    rt.PopLayer();
+                }
+                if capa_nombre.is_some() {
+                    rt.SetTransform(&base);
+                    rt.PopLayer();
+                }
             }
             if capa.is_some() {
                 rt.PopLayer();

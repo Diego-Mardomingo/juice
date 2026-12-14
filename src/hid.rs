@@ -1,5 +1,5 @@
-//! Acceso HID compartido por los orígenes con receptor USB (VXE, JBL): enumerar las
-//! colecciones de un receptor, abrirlas y saber cómo son.
+//! Acceso HID compartido por los orígenes que hablan con el Dispositivo (VXE, JBL, mando de
+//! PS4): enumerar sus colecciones, abrirlas, saber cómo son y leer sus informes.
 //!
 //! Cada colección de nivel superior de un dispositivo HID es, para Windows, un dispositivo
 //! aparte con su propia ruta.
@@ -19,9 +19,9 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, WAIT_OBJECT_0, WAIT_TIMEOUT,
 };
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile,
 };
-use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, ResetEvent, WaitForSingleObject};
 use windows::core::PCWSTR;
 
@@ -171,6 +171,62 @@ impl Solapada {
         }
         Ok(Some(transferidos))
     }
+}
+
+/// `IOCTL_HID_GET_FEATURE` (`hidclass.h`): lo que hace `HidD_GetFeature` por dentro, aquí
+/// con E/S solapada para poder ponerle tiempo límite.
+const IOCTL_HID_GET_FEATURE: u32 = 0x000B_0192;
+
+/// Pide el informe de característica `id` (de `largo` bytes como mucho, ID de informe
+/// incluido) y lo devuelve entero. `Ok(None)` si no contesta en `espera`.
+pub(crate) fn leer_caracteristica(
+    manejador: &Manejador,
+    solapada: &Solapada,
+    id: u8,
+    largo: usize,
+    espera: Duration,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut bufer = vec![0u8; largo.max(2)];
+    bufer[0] = id;
+    let largo = bufer.len() as u32;
+    let puntero = bufer.as_mut_ptr().cast();
+    // El búfer vive hasta el final de la función, más allá de `ejecutar`.
+    let leido = unsafe {
+        solapada.ejecutar(manejador, Some(espera), |solapada| {
+            DeviceIoControl(
+                manejador.0,
+                IOCTL_HID_GET_FEATURE,
+                Some(puntero),
+                largo,
+                Some(puntero),
+                largo,
+                None,
+                Some(solapada),
+            )
+        })?
+    };
+    Ok(leido.map(|_| bufer))
+}
+
+/// Espera el siguiente informe de entrada (de `largo` bytes como mucho, ID de informe
+/// incluido). `Ok(None)` si no llega ninguno en `espera` (`None` = esperar sin límite).
+pub(crate) fn leer_entrada(
+    manejador: &Manejador,
+    solapada: &Solapada,
+    largo: usize,
+    espera: Option<Duration>,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut bufer = vec![0u8; largo.max(1)];
+    // El búfer vive hasta el final de la función, más allá de `ejecutar`.
+    let leidos = unsafe {
+        solapada.ejecutar(manejador, espera, |solapada| {
+            ReadFile(manejador.0, Some(&mut bufer), None, Some(solapada))
+        })?
+    };
+    Ok(leidos.map(|leidos| {
+        bufer.truncate(leidos as usize);
+        bufer
+    }))
 }
 
 fn capacidades(manejador: &Manejador) -> Option<HIDP_CAPS> {

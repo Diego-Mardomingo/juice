@@ -16,6 +16,7 @@ fn cascos(nombre: &str, nivel: u8, conectado: bool) -> Lectura {
         nivel,
         conectado,
         dormido: false,
+        cargando: false,
         bateria: None,
     }
 }
@@ -37,6 +38,7 @@ fn un_dispositivo_conectado_aparece_como_indicador() {
             nivel: 80,
             tramo: Tramo::Esmeralda,
             atenuado: false,
+            cargando: false,
             hace: None,
             texto: "1MORE SonoFlow · 80\u{202F}%".into(),
         }])
@@ -120,6 +122,7 @@ fn raton_vxe(nivel: u8, conectado: bool) -> Lectura {
         nivel,
         conectado,
         dormido: false,
+        cargando: false,
         bateria: None,
     }
 }
@@ -145,6 +148,7 @@ fn jbl(nivel: u8) -> Lectura {
         nivel,
         conectado: true,
         dormido: false,
+        cargando: false,
         bateria: None,
     }
 }
@@ -182,6 +186,7 @@ fn un_raton_bluetooth_se_ordena_por_nombre_con_los_demas_bluetooth() {
         nivel: 60,
         conectado: true,
         dormido: false,
+        cargando: false,
         bateria: None,
     };
     let modelo = componer(&[
@@ -196,4 +201,17 @@ fn un_raton_bluetooth_se_ordena_por_nombre_con_los_demas_bluetooth() {
 fn el_raton_vxe_desconectado_no_aparece() {
     let modelo = componer(&[raton_vxe(40, false), cascos("1MORE", 80, true)]);
     assert_eq!(ids(&modelo), ["bt:1MORE"]);
+}
+
+#[test]
+fn un_dispositivo_cargando_lo_lleva_a_su_indicador() {
+    let raton = Lectura {
+        cargando: true,
+        ..cascos("Ratón VXE", 64, true)
+    };
+    let ModeloIndicadores::Indicadores(i) = componer(&[raton]) else {
+        panic!("se esperaba un Indicador");
+    };
+    assert!(i[0].cargando);
+    assert_eq!(i[0].texto, "Ratón VXE · 64\u{202F}% · cargando");
 }

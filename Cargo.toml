@@ -1,6 +1,6 @@
 [package]
 name = "juice"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Nivel de batería de los dispositivos inalámbricos, dentro de la barra de tareas de Windows 11"
 license = "MIT"
@@ -36,6 +36,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    "Win32_System_Ole",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_Security",

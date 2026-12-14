@@ -1,6 +1,7 @@
 //! Lector: hilo trabajador que lee los Dispositivos sin bloquear el hilo de UI.
 //!
-//! Junta en cada ciclo las lecturas de Bluetooth, del ratón VXE y de los cascos JBL. Lee al
+//! Junta en cada ciclo las lecturas de Bluetooth, del ratón VXE, de los cascos JBL y de los
+//! mandos de PS4. Lee al
 //! arrancar, cada [`INTERVALO`], cuando se le pide con [`Lector::refrescar`] y cuando el
 //! ratón VXE avisa de un cambio. Tras cada lectura avisa a la ventana `destino` con [`WM_JUICE_LECTURAS`]; el hilo de
 //! UI recoge entonces las lecturas con [`Lector::recoger`].
@@ -15,6 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use crate::bluetooth;
 use crate::jbl;
 use crate::nucleo::Lectura;
+use crate::ps4;
 use crate::registro::registrar;
 use crate::vxe;
 
@@ -95,6 +97,7 @@ fn bucle(destino: HWND, peticiones: &Receiver<()>, envio: &Sender<Vec<Lectura>>)
             Ok(jbl::Estado::SinReceptor | jbl::Estado::Desconectados) => {}
             Err(fallo) => fallos.push(format!("jbl: {fallo}")),
         }
+        lecturas.extend(ps4::leer(&mut fallos));
         // Un fallo que se repite en cada ciclo se registra solo la primera vez.
         for fallo in &fallos {
             if !fallos_anteriores.contains(fallo) {

@@ -109,9 +109,9 @@ impl Memoria {
             nivel: bateria.nivel,
             conectado: true,
             dormido,
+            cargando: bateria.cargando,
             bateria: Some(DetalleBateria {
                 milivoltios: bateria.milivoltios,
-                cargando: bateria.cargando,
             }),
         })
     }

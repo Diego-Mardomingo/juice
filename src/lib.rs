@@ -4,6 +4,7 @@
 
 pub mod acrilico;
 pub mod animacion;
+pub mod apps;
 pub mod audio;
 pub mod barra;
 pub mod bluetooth;
@@ -20,6 +21,7 @@ pub mod menu;
 pub mod movimiento;
 pub mod nucleo;
 pub mod preferencias;
+pub mod ps4;
 pub mod registro;
 pub mod selector;
 pub mod vigia;

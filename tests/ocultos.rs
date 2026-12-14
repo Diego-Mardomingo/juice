@@ -12,6 +12,7 @@ fn cascos(id: &str, nombre: &str, conectado: bool) -> Lectura {
         nivel: 80,
         conectado,
         dormido: false,
+        cargando: false,
         bateria: None,
     }
 }
@@ -104,14 +105,15 @@ fn textos(menu: &Menu) -> Vec<&str> {
         .map(|e| match e {
             Elemento::Opcion(o) => o.texto.as_str(),
             Elemento::Separador => "—",
+            Elemento::Titulo(t) => t.as_str(),
         })
         .collect()
 }
 
 #[test]
-fn sin_ocultos_el_submenu_de_dispositivos_ocultos_esta_deshabilitado() {
+fn sin_ocultos_el_submenu_de_ocultos_esta_deshabilitado() {
     let menu = menu_general(&Preferencias::default(), true);
-    let ocultos = opcion(&menu, "Dispositivos ocultos");
+    let ocultos = opcion(&menu, "Ocultos");
     assert!(!ocultos.habilitada);
     assert_eq!(ocultos.icono, IconoMenu::Ojo);
 }
@@ -130,11 +132,11 @@ fn el_submenu_lista_los_ocultos_por_nombre_y_pulsar_uno_lo_muestra() {
     );
 
     let menu = menu_general(&preferencias, true);
-    let ocultos = opcion(&menu, "Dispositivos ocultos");
+    let ocultos = opcion(&menu, "Ocultos");
     assert!(ocultos.habilitada);
     assert_eq!(ocultos.accion, None);
     let submenu = ocultos.submenu.as_ref().expect("sin submenú");
-    assert_eq!(textos(submenu), ["mando", "Pixel Buds"]);
+    assert_eq!(textos(submenu), ["Dispositivos", "mando", "Pixel Buds"]);
     assert_eq!(
         opcion(submenu, "Pixel Buds").accion,
         Some(Accion::Mostrar("bt:1".into()))
@@ -150,15 +152,7 @@ fn el_menu_general_sigue_el_orden_de_la_ficha_de_diseno() {
     let menu = menu_general(&Preferencias::default(), true);
     assert_eq!(
         textos(&menu),
-        [
-            "Refrescar ahora",
-            "Dispositivos ocultos",
-            "Salidas ocultas",
-            "Salida de audio",
-            "Iniciar con Windows",
-            "—",
-            "Salir"
-        ]
+        ["Refrescar ahora", "Ocultos", "Opciones", "—", "Salir"]
     );
 }
 
@@ -180,10 +174,8 @@ fn el_menu_de_un_indicador_tiene_sus_opciones_y_sigue_con_el_menu_general() {
             "Ocultar",
             "—",
             "Refrescar ahora",
-            "Dispositivos ocultos",
-            "Salidas ocultas",
-            "Salida de audio",
-            "Iniciar con Windows",
+            "Ocultos",
+            "Opciones",
             "—",
             "Salir"
         ]

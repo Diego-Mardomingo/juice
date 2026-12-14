@@ -14,7 +14,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Result;
 
 use super::emergentes::{Caja, escribir, grosor_borde, paleta};
-use super::{Pintor, Tema, UNIDADES_PILA, color_relleno, punto, redondeado, rgb, rgba};
+use super::{Carga, Pintor, Tema, UNIDADES_PILA, color_relleno, punto, redondeado, rgb, rgba};
 use crate::ficha::{Conexion, ModeloFicha, Vista};
 
 // ---------- Medidas (DIP) ----------
@@ -275,6 +275,7 @@ impl Pintor {
                 f32::from(modelo.nivel),
                 color,
                 tema,
+                Carga::default(),
             )?;
             let x_nivel = izquierda + ancho_pila + px(14.0);
             let alto_textos = nivel.alto.round() + restante.alto.round();

@@ -7,10 +7,9 @@
 use std::time::Duration;
 
 use windows::Win32::Devices::HumanInterfaceDevice::HidD_SetOutputReport;
-use windows::Win32::Storage::FileSystem::ReadFile;
 
 pub use crate::hid::Coleccion;
-use crate::hid::{Manejador, Solapada, abrir_para_hablar};
+use crate::hid::{Manejador, Solapada, abrir_para_hablar, leer_entrada};
 
 /// Fragmento (en minúsculas) de la ruta de las colecciones de la interfaz MI_01 del receptor.
 const RUTA_RECEPTOR: &str = "vid_373b&pid_1085&mi_01";
@@ -84,19 +83,7 @@ impl Receptor {
     /// Espera el siguiente informe de entrada. `Ok(None)` si no llega ninguno en `espera`
     /// (`None` = esperar sin límite).
     pub fn recibir(&self, espera: Option<Duration>) -> Result<Option<Vec<u8>>, String> {
-        let mut bufer = vec![0u8; self.largo_entrada.max(1)];
-        // El búfer vive hasta el final de la función, más allá de `ejecutar`.
-        let leidos = unsafe {
-            self.solapada
-                .ejecutar(&self.manejador, espera, |solapada| {
-                    ReadFile(self.manejador.0, Some(&mut bufer), None, Some(solapada))
-                })
-                .map_err(|e| format!("la lectura falló: {e}"))?
-        };
-        let Some(leidos) = leidos else {
-            return Ok(None);
-        };
-        bufer.truncate(leidos as usize);
-        Ok(Some(bufer))
+        leer_entrada(&self.manejador, &self.solapada, self.largo_entrada, espera)
+            .map_err(|e| format!("la lectura falló: {e}"))
     }
 }

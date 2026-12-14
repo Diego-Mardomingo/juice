@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use juice::animacion;
+use juice::apps::{self, MedidorApps, WM_JUICE_APPS};
 use juice::audio::{AVISO_VOLUMEN, Audio, WM_JUICE_AUDIO};
 use juice::barra::{
     Barra, WM_JUICE_CENTRAL, WM_JUICE_CLIC_IZQUIERDO, WM_JUICE_MENU, WM_JUICE_PULSAR,
@@ -34,10 +35,10 @@ use juice::historial::Historiales;
 use juice::inicio::{Inicio, al_arrancar};
 use juice::instalacion::{self, Instalacion};
 use juice::lector::{Lector, WM_JUICE_LECTURAS};
-use juice::menu::{self, menu_de_indicador, menu_general};
+use juice::menu::{self, menu_de_indicador, menu_de_recogidos, menu_de_selector, menu_general};
 use juice::movimiento::{MovimientoWidget, Raton};
 use juice::nucleo::{
-    Lectura, ModeloIndicadores, ModeloWidget, Zona, aplicar, componer, recordar_lecturas,
+    Lectura, ModeloWidget, Vista, Zona, ajustar, aplicar, componer, recordar_lecturas,
 };
 use juice::preferencias::Preferencias;
 use juice::registro::registrar;
@@ -53,11 +54,12 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetMessageW,
-    KillTimer, MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_CLOSE, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW,
+    GetForegroundWindow, GetMessageW, HSHELL_WINDOWCREATED, HSHELL_WINDOWDESTROYED, KillTimer,
+    MB_ICONWARNING, MB_OK, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterShellHookWindow, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_CLOSE,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_SETTINGCHANGE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
@@ -68,6 +70,8 @@ const MUTEX_INSTANCIA: PCWSTR = w!(r"Local\juice.instancia");
 const TEMPORIZADOR_VIGIA: usize = 1;
 /// Temporizador del retardo antes de enseñar la ficha.
 const TEMPORIZADOR_FICHA: usize = 2;
+/// Temporizador de la siguiente pasada del brillo de un Dispositivo que carga.
+const TEMPORIZADOR_BARRIDO: usize = 3;
 /// Cada cuánto se vigila la barra aunque nadie avise (Explorer no avisa de todo).
 const INTERVALO_VIGIA_MS: u32 = 1000;
 
@@ -119,6 +123,15 @@ struct Juice {
     historiales: RefCell<Historiales>,
     /// Cuándo se guardaron las preferencias y el historial por última vez.
     guardado: Cell<Option<Instant>>,
+    /// Hilo que mide hasta dónde llegan las apps de la barra (`None` si no arrancó).
+    medidor_apps: Option<MedidorApps>,
+    /// Borde derecho de las apps en la barra (px de cliente), si se sabe.
+    fin_apps: Cell<Option<i32>>,
+    /// Último ajuste automático: con qué modelo, sitio y escala se hizo y qué salió. Medir
+    /// cuesta, y en cada fotograma de una animación el modelo es el mismo.
+    ajuste: RefCell<Option<(ModeloWidget, i32, u32, ModeloWidget)>>,
+    /// Mensaje `SHELLHOOK`: Windows avisa de ventanas que se abren o se cierran.
+    shellhook: u32,
 }
 
 /// Qué emergente abre un clic sobre el Widget.
@@ -166,6 +179,16 @@ fn main() -> Result<()> {
         .inspect_err(|e| registrar(format!("audio: no se pudo preparar Core Audio: {e}")))
         .ok();
     let instantanea_audio = audio.as_mut().and_then(leer_audio);
+    let medidor_apps = MedidorApps::arrancar(control);
+    // Abrir o cerrar ventanas cambia los botones de la barra: se vuelven a medir.
+    let shellhook = unsafe {
+        if RegisterShellHookWindow(control).as_bool() {
+            RegisterWindowMessageW(w!("SHELLHOOK"))
+        } else {
+            registrar("apps: no se pudo escuchar la apertura de ventanas");
+            0
+        }
+    };
     JUICE.with_borrow_mut(|j| {
         *j = Some(Juice {
             control,
@@ -176,10 +199,7 @@ fn main() -> Result<()> {
             lector,
             lecturas: Vec::new(),
             tamano_pintado: Cell::new(None),
-            modelo: RefCell::new(ModeloWidget {
-                selector: None,
-                indicadores: ModeloIndicadores::Jarra,
-            }),
+            modelo: RefCell::new(ModeloWidget::default()),
             audio,
             instantanea_audio,
             ficha,
@@ -193,6 +213,10 @@ fn main() -> Result<()> {
             preferencias: RefCell::new(preferencias),
             historiales: RefCell::new(Historiales::cargar()),
             guardado: Cell::new(None),
+            medidor_apps,
+            fin_apps: Cell::new(None),
+            ajuste: RefCell::new(None),
+            shellhook,
         })
     });
     // Reloj de las animaciones: avisa en cada refresco de pantalla mientras algo se mueve.
@@ -416,7 +440,10 @@ fn vigilar() {
     };
     match accion {
         Accion::Nada => {}
-        Accion::Repintar => redibujar(),
+        Accion::Repintar => {
+            medir_apps_pronto();
+            redibujar();
+        }
         Accion::Crear => {
             // La Barra vieja (si la hay) se suelta fuera del préstamo.
             let vieja = JUICE.with_borrow_mut(|j| {
@@ -438,6 +465,47 @@ fn vigilar() {
                 Err(e) => registrar_fallo(format!("no se pudo crear el Widget: {e}")),
             }
         }
+    }
+}
+
+/// Pide medir pronto hasta dónde llegan las apps de la barra.
+fn medir_apps_pronto() {
+    JUICE.with_borrow(|j| {
+        if let Some(medidor) = j.as_ref().and_then(|j| j.medidor_apps.as_ref()) {
+            medidor.medir_pronto();
+        }
+    });
+}
+
+/// Mensaje `SHELLHOOK` registrado (0 si no se pudo).
+fn shellhook() -> u32 {
+    JUICE.with_borrow(|j| j.as_ref().map_or(0, |j| j.shellhook))
+}
+
+/// Abre la ficha del Dispositivo `id` (uno de los recogidos en «+N») sobre la píldora.
+fn abrir_ficha_de_recogido(control: HWND, id: &str) {
+    let preparado = JUICE.with_borrow(|j| {
+        let juice = j.as_ref()?;
+        let modelo = juice.modelo.borrow();
+        let zona = (0..modelo.cuantas_zonas())
+            .find(|&z| matches!(modelo.zona(z), Some(Zona::Recogidos(_))))?;
+        let indicador = modelo.indicador(id)?;
+        let ficha = ficha_de(juice, indicador);
+        Some((juice.pintor.clone(), ficha, ancla_de(juice, zona)?, zona))
+    });
+    let Some((pintor, ficha, ancla, zona)) = preparado else {
+        return;
+    };
+    // El menú ya ha devuelto el foco a la ventana de antes: a ella vuelve al cerrar.
+    let anterior = unsafe { GetForegroundWindow() };
+    match abrir_ficha_dispositivo(control, &pintor, ficha, &ancla, anterior) {
+        Ok(()) => JUICE.with_borrow(|j| {
+            if let Some(juice) = j {
+                juice.menu_en.set(Some(zona));
+                juice.ultimo_menu_en.set(Some((zona, Abierta::Ficha)));
+            }
+        }),
+        Err(e) => registrar(format!("emergente: no se pudo abrir: {e}")),
     }
 }
 
@@ -477,7 +545,6 @@ fn pintar_widget() {
                 barra: Some(barra),
                 entorno_pintado,
                 ultimo_fallo,
-                lecturas,
                 tamano_pintado,
                 ..
             },
@@ -485,12 +552,8 @@ fn pintar_widget() {
         else {
             return;
         };
-        let preferencias = juice.preferencias.borrow();
-        let modelo = ModeloWidget {
-            selector: componer_selector(juice.instantanea_audio.as_ref(), &preferencias),
-            indicadores: componer(lecturas, &preferencias, ahora_unix()),
-        };
-        drop(preferencias);
+        let entorno = medir_entorno();
+        let modelo = modelo_ajustado(juice, entorno.as_ref());
         let ahora = std::time::Instant::now();
         let raton = Raton {
             encima: juice.zona_raton.get(),
@@ -502,12 +565,17 @@ fn pintar_widget() {
         movimiento.limpiar(ahora);
         let aspecto = movimiento.aspecto(&modelo, ahora);
         let animando = movimiento.en_marcha(ahora);
+        let proximo_barrido = movimiento.proximo_barrido(ahora);
         drop(movimiento);
         if animando {
             juice.widget_pendiente.set(true);
             animacion::pedir_fotogramas();
+        } else if let Some(espera) = proximo_barrido {
+            // Entre pasadas del brillo no se piden fotogramas: se despierta para la siguiente.
+            let ms = (espera.as_millis() as u32).saturating_add(1);
+            unsafe { SetTimer(Some(juice.control), TEMPORIZADOR_BARRIDO, ms, None) };
         }
-        let resultado = medir_entorno()
+        let resultado = entorno
             .ok_or_else(|| "no se encuentra la barra de tareas".to_string())
             .and_then(|entorno| {
                 let imagen = pintor
@@ -561,6 +629,68 @@ fn pintar_widget() {
     }
 }
 
+/// Compone el modelo del Widget con lo que el usuario ha quitado en Opciones y, con el
+/// ajuste automático, compactado para que quepa entre las apps y la bandeja.
+fn modelo_ajustado(juice: &Juice, entorno: Option<&Entorno>) -> ModeloWidget {
+    let preferencias = juice.preferencias.borrow();
+    let base = ModeloWidget {
+        selector: componer_selector(juice.instantanea_audio.as_ref(), &preferencias),
+        indicadores: componer(&juice.lecturas, &preferencias, ahora_unix()),
+        vista: Vista::de(&preferencias),
+        recogidos: Vec::new(),
+    };
+    let (Some(entorno), Some(fin_apps), false) = (
+        entorno,
+        juice.fin_apps.get(),
+        preferencias.ajuste_automatico_apagado,
+    ) else {
+        return base;
+    };
+    let libre = apps::espacio_libre(entorno.borde_bandeja, fin_apps, entorno.escala());
+    if let Some((antes, sitio, dpi, ajustado)) = &*juice.ajuste.borrow()
+        && *antes == base
+        && *sitio == libre
+        && *dpi == entorno.dpi
+    {
+        return ajustado.clone();
+    }
+    let escala = entorno.escala();
+    let ajustado = ajustar(base.clone(), |m| {
+        juice
+            .pintor
+            .ancho_widget(m, escala)
+            .is_ok_and(|ancho| ancho as i32 <= libre)
+    });
+    // Se apunta cada vez que cambia lo que el ajuste ha tenido que quitar (no lo que
+    // quitó el usuario en Opciones).
+    let quitado = |base: &ModeloWidget, a: &ModeloWidget| {
+        let porcentajes = a.vista.sin_porcentajes && !base.vista.sin_porcentajes;
+        let nombre = a.vista.sin_nombre_salida && !base.vista.sin_nombre_salida;
+        let en_la_barra = a.lista_indicadores().len() + a.recogidos.len();
+        let fijados = base.lista_indicadores().len() - en_la_barra;
+        (porcentajes, fijados, nombre, a.recogidos.len())
+    };
+    let ahora = quitado(&base, &ajustado);
+    let antes = juice
+        .ajuste
+        .borrow()
+        .as_ref()
+        .map(|(b, _, _, a)| quitado(b, a))
+        .unwrap_or_default();
+    if antes != ahora {
+        let (porcentajes, fijados, nombre, recogidos) = ahora;
+        registrar(format!(
+            "ajuste: {libre} px libres; quita porcentajes: {porcentajes}, \
+             fijados desconectados: {fijados}, nombre de la salida: {nombre}, \
+             recogidos: {recogidos}"
+        ));
+    }
+    juice
+        .ajuste
+        .replace(Some((base, libre, entorno.dpi, ajustado.clone())));
+    ajustado
+}
+
 /// Dónde anclar una ventana emergente sobre la zona `zona` del Widget.
 fn ancla_de(juice: &Juice, zona: usize) -> Option<Ancla> {
     let barra = juice.barra.as_ref()?;
@@ -584,6 +714,7 @@ fn mostrar_ficha(zona: usize) {
             Zona::Jarra => Ficha::Jarra,
             Zona::Selector(s) => Ficha::Selector(s),
             Zona::Indicador(i) => Ficha::Indicador(i),
+            Zona::Recogidos(r) => Ficha::Recogidos(r),
         });
         let mostrada = ficha
             .zip(ancla_de(juice, zona))
@@ -697,6 +828,12 @@ fn al_hacer_clic(control: HWND, anterior: HWND, zona: Option<usize>, izquierdo: 
             }
             (_, Some(Zona::Indicador(indicador))) => {
                 Emergente::Menu(menu_de_indicador(indicador, &preferencias, inicio_activo))
+            }
+            (_, Some(Zona::Selector(_))) => {
+                Emergente::Menu(menu_de_selector(&preferencias, inicio_activo))
+            }
+            (_, Some(Zona::Recogidos(recogidos))) => {
+                Emergente::Menu(menu_de_recogidos(recogidos, &preferencias, inicio_activo))
             }
             _ => Emergente::Menu(menu_general(&preferencias, inicio_activo)),
         };
@@ -890,7 +1027,12 @@ fn ejecutar(control: HWND, accion: menu::Accion) {
                 Err(e) => registrar(format!("inicio con Windows: no se pudo cambiar: {e}")),
             }
         }
+        menu::Accion::AbrirFicha(id) => abrir_ficha_de_recogido(control, &id),
         menu::Accion::AlternarSelector
+        | menu::Accion::AlternarNombreSalida
+        | menu::Accion::AlternarPorcentajes
+        | menu::Accion::AlternarFijadosDesconectados
+        | menu::Accion::AlternarAjusteAutomatico
         | menu::Accion::MostrarSalida(_)
         | menu::Accion::Fijar(_)
         | menu::Accion::NoFijar(_)
@@ -1073,8 +1215,34 @@ unsafe extern "system" fn procedimiento_control(
                 fotograma();
                 LRESULT(0)
             }
+            WM_TIMER if wparam.0 == TEMPORIZADOR_BARRIDO => {
+                let _ = KillTimer(Some(hwnd), TEMPORIZADOR_BARRIDO);
+                pintar_widget();
+                LRESULT(0)
+            }
             WM_JUICE_LECTURAS => {
                 al_llegar_lecturas();
+                LRESULT(0)
+            }
+            WM_JUICE_APPS => {
+                let fin = Some(lparam.0 as i32).filter(|&x| x != apps::SIN_DATO);
+                let cambia = JUICE.with_borrow(|j| {
+                    j.as_ref()
+                        .is_some_and(|juice| juice.fin_apps.replace(fin) != fin)
+                });
+                if cambia {
+                    redibujar();
+                }
+                LRESULT(0)
+            }
+            _ if msg != 0 && msg == shellhook() => {
+                // Una ventana nueva o que se va cambia los botones de la barra.
+                if matches!(
+                    wparam.0 as u32,
+                    HSHELL_WINDOWCREATED | HSHELL_WINDOWDESTROYED
+                ) {
+                    medir_apps_pronto();
+                }
                 LRESULT(0)
             }
             WM_TIMER if wparam.0 == TEMPORIZADOR_VIGIA => {
