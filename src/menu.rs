@@ -206,7 +206,8 @@ fn submenu_ocultos(preferencias: &Preferencias) -> Menu {
     }
 }
 
-/// Submenú "Opciones": cómo se ve el Widget en la barra e iniciar con Windows.
+/// Submenú "Opciones": cómo se ve el Widget en la barra, iniciar con Windows y, al pie,
+/// la versión de juice.
 fn submenu_opciones(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
     Menu {
         cabecera: None,
@@ -249,8 +250,15 @@ fn submenu_opciones(preferencias: &Preferencias, inicio_activo: bool) -> Menu {
                 Accion::AlternarInicio,
                 inicio_activo,
             ),
+            Elemento::Separador,
+            Elemento::Titulo(texto_version()),
         ],
     }
+}
+
+/// Lo que se lee al pie de Opciones: la versión de juice que está en marcha.
+pub fn texto_version() -> String {
+    format!("Versión {}", env!("CARGO_PKG_VERSION"))
 }
 
 /// Menú general de juice, la parte común de todos los menús: Refrescar, Ocultos ▸,
