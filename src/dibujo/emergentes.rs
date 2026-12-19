@@ -24,8 +24,8 @@ use windows::core::{Error, Result};
 use windows_numerics::Matrix3x2;
 
 use super::{
-    Carga, Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, color_relleno, punto,
-    redondeado, rgba, transformacion, transformacion_actual,
+    Carga, Imagen, Pintor, Tema, Texto, UNIDADES_ICONO, UNIDADES_PILA, ancho_icono, color_relleno,
+    punto, redondeado, rgba, transformacion, transformacion_actual,
 };
 use crate::menu::{Elemento, IconoMenu, Menu};
 use crate::nucleo::{Indicador, TipoDispositivo};
@@ -297,7 +297,8 @@ impl Pintor {
                 let (ancho_pila, alto_pila) = medidas_pila(PILA_FICHA, s);
                 let alto_1 = icono.max(nombre.alto.round());
                 let alto_2 = alto_pila.max(nivel.alto.round());
-                let ancho_1 = icono + (6.0 * s).round() + nombre.ancho.ceil();
+                let hueco_icono = ancho_icono(icono, indicador.tipo).round();
+                let ancho_1 = hueco_icono + (6.0 * s).round() + nombre.ancho.ceil();
                 let ancho_2 = ancho_pila + (8.0 * s).round() + nivel.ancho.ceil() + ancho_hace;
                 let contenido_x = borde + (izquierda * s).round();
                 let ancho = contenido_x + ancho_1.max(ancho_2) + (derecha * s).round() + borde;
@@ -322,7 +323,7 @@ impl Pintor {
                     escribir(
                         rt,
                         &nombre,
-                        x + icono + (6.0 * s).round(),
+                        x + hueco_icono + (6.0 * s).round(),
                         y,
                         alto_1,
                         &suave,
@@ -385,8 +386,17 @@ impl Pintor {
                     .iter()
                     .map(|(_, n, _)| n.ancho.ceil())
                     .fold(0.0, f32::max);
-                let ancho_filas =
-                    icono + hueco + ancho_nombre + 2.0 * hueco + ancho_pila + px(6.0) + ancho_nivel;
+                let columna_iconos = filas
+                    .iter()
+                    .map(|(i, _, _)| ancho_icono(icono, i.tipo).round())
+                    .fold(0.0, f32::max);
+                let ancho_filas = columna_iconos
+                    + hueco
+                    + ancho_nombre
+                    + 2.0 * hueco
+                    + ancho_pila
+                    + px(6.0)
+                    + ancho_nivel;
                 let contenido_x = borde + (izquierda * s).round();
                 let ancho = contenido_x
                     + ancho_filas.max(titulo.ancho.ceil())
@@ -415,7 +425,7 @@ impl Pintor {
                             pincel,
                             &trazo,
                         )?;
-                        escribir(rt, nombre, x + icono + hueco, y, alto_fila, pincel);
+                        escribir(rt, nombre, x + columna_iconos + hueco, y, alto_fila, pincel);
                         let x_nivel = derecha_filas - ancho_nivel;
                         escribir(
                             rt,
@@ -553,9 +563,9 @@ impl Pintor {
                 contenido = contenido.max(2.0 * px(RELLENO_OPCION) + t.ancho.ceil());
             }
         }
-        if let Some((_, nombre, nivel)) = &cabecera {
+        if let Some((c, nombre, nivel)) = &cabecera {
             let ancho = 2.0 * px(RELLENO_CABECERA.1)
-                + px(ICONO_OPCION)
+                + ancho_icono(px(ICONO_OPCION), c.tipo).round()
                 + 3.0 * px(SEPARACION_CABECERA)
                 + nombre.ancho.ceil()
                 + ancho_pila
@@ -630,7 +640,7 @@ impl Pintor {
                     &texto,
                     &trazo,
                 )?;
-                x += icono + px(SEPARACION_CABECERA);
+                x += ancho_icono(icono, c.tipo).round() + px(SEPARACION_CABECERA);
                 escribir(rt, nombre, x, y, alto_linea, &texto);
                 let derecha = izquierda + contenido - px(RELLENO_CABECERA.1);
                 let x_nivel = derecha - nivel.ancho.ceil();
@@ -935,7 +945,9 @@ impl Pintor {
         Ok(Emergente { imagen, caja })
     }
 
-    /// Icono de Dispositivo (el de la barra) en el color de `pincel`.
+    /// Icono de Dispositivo (el de la barra) en el color de `pincel`, centrado sobre la
+    /// columna de iconos de `lado` px aunque sea más ancho (los mandos), para que los
+    /// textos de las opciones sigan alineados.
     fn icono_dispositivo(
         &self,
         rt: &ID2D1RenderTarget,
@@ -946,6 +958,7 @@ impl Pintor {
         pincel: &ID2D1SolidColorBrush,
     ) -> Result<()> {
         let trazo = self.trazo_redondeado()?;
+        let x = (x - (ancho_icono(lado, tipo) - lado) / 2.0).round();
         self.icono(rt, x, y, lado, tipo, pincel, &trazo)
     }
 

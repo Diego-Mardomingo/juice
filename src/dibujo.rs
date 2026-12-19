@@ -222,7 +222,7 @@ const MARGEN: f32 = 6.0;
 const LADO_ICONO: f32 = 16.0;
 const ANCHO_PILA: f32 = 28.0;
 const SEPARACION_INTERNA: f32 = 5.0;
-const SEPARACION_ENTRE_INDICADORES: f32 = 18.0;
+const SEPARACION_ENTRE_INDICADORES: f32 = 12.0;
 
 /// La Pila se dibuja en las unidades de `battery.svg` (30×15) y se escala a [`ANCHO_PILA`].
 const UNIDADES_PILA: (f32, f32) = (30.0, 15.0);
@@ -233,6 +233,26 @@ const OPACIDAD_CONTORNO_PILA: f32 = 0.55;
 const UNIDADES_ICONO: f32 = 24.0;
 /// Trazo de los iconos en unidades de la rejilla: el de Tabler outline (≈1,3 px a 16 px).
 const TRAZO_ICONO: f32 = 2.0;
+/// Los mandos son anchos y bajos: en la rejilla cuadrada se ven más pequeños que el resto.
+/// Se dibujan ampliados (con el mismo grosor de trazo) hasta igualar el alto de los demás
+/// y ocupan un hueco más ancho que alto, para que lo de su lado no se les pegue.
+const AMPLIACION_MANDO: f32 = 1.3;
+
+/// Cuánto se amplía el dibujo del icono de cada tipo respecto a la rejilla.
+fn ampliacion_icono(tipo: TipoDispositivo) -> f32 {
+    match tipo {
+        TipoDispositivo::Mando | TipoDispositivo::MandoXbox | TipoDispositivo::MandoPs => {
+            AMPLIACION_MANDO
+        }
+        _ => 1.0,
+    }
+}
+
+/// Ancho del hueco del icono de `tipo` cuando su alto es `lado`: lo que hay que dejarle
+/// antes de colocar lo que va a su derecha. Es `lado` salvo en los mandos.
+pub(crate) fn ancho_icono(lado: f32, tipo: TipoDispositivo) -> f32 {
+    lado * ampliacion_icono(tipo)
+}
 /// Tamaño del Nivel (negrita 700).
 const TAMANO_NIVEL: f32 = 13.0;
 /// Fuente de la barra de Windows 11, con la de Windows 10 de reserva.
@@ -518,7 +538,8 @@ impl Pintor {
                 reales += 1;
             }
             let x = icono_x;
-            let pila_x = (x + (LADO_ICONO + SEPARACION_INTERNA) * escala).round();
+            let hueco_icono = ancho_icono(LADO_ICONO, elemento.indicador.tipo);
+            let pila_x = (x + (hueco_icono + SEPARACION_INTERNA) * escala).round();
             let fin_pila = pila_x + (ANCHO_PILA * escala).round();
             let porcentajes = aspecto.porcentajes.clamp(0.0, 1.0);
             let (texto, fin_entero) = if porcentajes <= 0.0 {
@@ -848,8 +869,8 @@ impl Pintor {
     }
 
     /// Icono de trazo fino del tipo de Dispositivo (geometría de Tabler outline, rejilla
-    /// de 24×24) en un cuadrado de `lado` px con la esquina en (x, y), con el `pincel`
-    /// del color del texto de la barra.
+    /// de 24×24) en un hueco de [`ancho_icono`] × `lado` px con la esquina en (x, y)
+    /// (cuadrado salvo en los mandos), con el `pincel` del color del texto de la barra.
     #[allow(clippy::too_many_arguments)]
     fn icono(
         &self,
@@ -863,25 +884,33 @@ impl Pintor {
     ) -> Result<()> {
         unsafe {
             let base = transformacion_actual(rt);
-            rt.SetTransform(&(transformacion(x, y, lado / UNIDADES_ICONO) * base));
+            // El dibujo ampliado queda centrado en su hueco de `ancho_icono` × `lado`.
+            let ampliacion = ampliacion_icono(tipo);
+            let grosor = TRAZO_ICONO / ampliacion;
+            let desplazamiento = (ancho_icono(lado, tipo) - lado) / 2.0;
+            rt.SetTransform(
+                &(Matrix3x2::scale_around(ampliacion, ampliacion, punto(12.0, 12.0))
+                    * transformacion(x + desplazamiento, y, lado / UNIDADES_ICONO)
+                    * base),
+            );
             let caja = |izquierda, arriba, derecha, abajo, radio| {
                 rt.DrawRoundedRectangle(
                     &redondeado(izquierda, arriba, derecha, abajo, radio),
                     pincel,
-                    TRAZO_ICONO,
+                    grosor,
                     trazo,
                 );
             };
             let linea = |x0, y0, x1, y1| {
-                rt.DrawLine(punto(x0, y0), punto(x1, y1), pincel, TRAZO_ICONO, trazo);
+                rt.DrawLine(punto(x0, y0), punto(x1, y1), pincel, grosor, trazo);
             };
             // Los "puntos" de Tabler (l0 .01 con remate redondo): círculos del grosor del trazo.
             let punto_relleno = |cx, cy| {
                 rt.FillEllipse(
                     &D2D1_ELLIPSE {
                         point: punto(cx, cy),
-                        radiusX: TRAZO_ICONO / 2.0,
-                        radiusY: TRAZO_ICONO / 2.0,
+                        radiusX: grosor / 2.0,
+                        radiusY: grosor / 2.0,
                     },
                     pincel,
                 );
@@ -909,7 +938,7 @@ impl Pintor {
                     sink.AddLine(punto(20.0, 15.0));
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     sink.Close()?;
-                    rt.DrawGeometry(&diadema, pincel, TRAZO_ICONO, trazo);
+                    rt.DrawGeometry(&diadema, pincel, grosor, trazo);
                 }
                 TipoDispositivo::Raton => {
                     // mouse: cuerpo y rueda.
@@ -947,7 +976,7 @@ impl Pintor {
                             Tramo2::Arco(8.0, 6.0, 4.5),
                         ],
                     )?;
-                    rt.DrawGeometry(&cuerpo, pincel, TRAZO_ICONO, trazo);
+                    rt.DrawGeometry(&cuerpo, pincel, grosor, trazo);
                     if tipo == TipoDispositivo::MandoXbox {
                         // «X2»: el botón guía arriba en el centro, cruceta y dos botones.
                         rt.DrawEllipse(
@@ -957,7 +986,7 @@ impl Pintor {
                                 radiusY: 0.9,
                             },
                             pincel,
-                            TRAZO_ICONO,
+                            grosor,
                             trazo,
                         );
                         linea(7.5, 10.2, 7.5, 12.8);
@@ -991,7 +1020,7 @@ impl Pintor {
                             Tramo2::Arco(6.6, 6.5, 3.0),
                         ],
                     )?;
-                    rt.DrawGeometry(&cuerpo, pincel, TRAZO_ICONO, trazo);
+                    rt.DrawGeometry(&cuerpo, pincel, grosor, trazo);
                     linea(9.8, 6.5, 9.8, 9.3);
                     linea(9.8, 9.3, 14.2, 9.3);
                     linea(14.2, 9.3, 14.2, 6.5);
@@ -1016,7 +1045,7 @@ impl Pintor {
                     }
                     sink.EndFigure(D2D1_FIGURE_END_OPEN);
                     sink.Close()?;
-                    rt.DrawGeometry(&runa, pincel, TRAZO_ICONO, trazo);
+                    rt.DrawGeometry(&runa, pincel, grosor, trazo);
                 }
             }
 
