@@ -14,7 +14,9 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows::core::Result;
 
 use super::emergentes::{Caja, escribir, grosor_borde, paleta};
-use super::{Carga, Pintor, Tema, UNIDADES_PILA, color_relleno, punto, redondeado, rgb, rgba};
+use super::{
+    Carga, Pintor, Tema, UNIDADES_PILA, ancho_icono, color_relleno, punto, redondeado, rgb, rgba,
+};
 use crate::ficha::{Conexion, ModeloFicha, Vista};
 
 // ---------- Medidas (DIP) ----------
@@ -242,7 +244,7 @@ impl Pintor {
             escribir(
                 rt,
                 &nombre,
-                izquierda + icono + px(8.0),
+                izquierda + ancho_icono(icono, modelo.tipo).round() + px(8.0),
                 y_cab,
                 alto_cabecera,
                 &texto,
